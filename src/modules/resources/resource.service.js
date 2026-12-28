@@ -77,6 +77,11 @@ export async function update(name, userId, familyIdValue, idValue, values, paren
     await resourceRepository.findDocument(definition, familyId, id, parentEventId),
     name,
   );
+  if (name === "shopping"
+    && (values.shoppingType ?? existing.shoppingType) === "EVENT"
+    && !(values.relatedEvent ?? existing.relatedEvent)) {
+    throw new ApiError(400, "An event is required for event shopping", "EVENT_REQUIRED");
+  }
   await validateRelationships(definition, familyId, values);
   if (name === "functions") {
     validateTimeRange({
@@ -99,7 +104,7 @@ async function assertNoEventDependants(familyId, eventId) {
   const relatedModels = [
     ["guests", "eventId"], ["expenses", "eventId"], ["vendors", "eventId"],
     ["functions", "eventId"], ["checklist", "eventId"], ["schedule", "eventId"],
-    ["tasks", "relatedEvent"], ["reminders", "relatedEvent"],
+    ["tasks", "relatedEvent"], ["reminders", "relatedEvent"], ["shopping", "relatedEvent"],
   ];
   for (const [name, field] of relatedModels) {
     const definition = getResourceDefinition(name);

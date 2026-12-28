@@ -6,6 +6,7 @@ import FamilyMembership from "@/models/FamilyMembership";
 import Task from "@/models/Task";
 import Event from "@/models/Event";
 import Vendor from "@/models/Vendor";
+import ShoppingItem from "@/models/ShoppingItem";
 import * as authRepository from "@/modules/auth/auth.repository";
 import * as authService from "@/modules/auth/auth.service";
 import { ApiError } from "@/errors/api-error";
@@ -172,6 +173,26 @@ describe("resource validation", () => {
     }).success).toBe(false);
   });
 
+  it("validates the supported shopping types and requires an event for event shopping", async () => {
+    const base = { name: "Groceries" };
+    expect(resourceSchemas.shopping.create.parse(base).shoppingType).toBe("DAILY");
+    for (const shoppingType of ["DAILY", "WEEKLY", "MONTHLY", "HOUSEHOLD"]) {
+      expect(resourceSchemas.shopping.create.safeParse({ ...base, shoppingType }).success).toBe(true);
+    }
+    expect(resourceSchemas.shopping.create.safeParse({ ...base, shoppingType: "EVENT" }).success).toBe(false);
+    expect(resourceSchemas.shopping.create.safeParse({
+      ...base,
+      shoppingType: "EVENT",
+      relatedEvent: validId,
+    }).success).toBe(true);
+    expect(resourceSchemas.shopping.create.safeParse({ ...base, shoppingType: "YEARLY" }).success).toBe(false);
+    expect(resourceListQuerySchema.safeParse({ familyId: validId, shoppingType: "WEEKLY" }).success).toBe(true);
+
+    const record = new ShoppingItem({ familyId: validId, name: "Groceries", shoppingType: "MONTHLY" });
+    await expect(record.validate()).resolves.toBeUndefined();
+    expect(record.shoppingType).toBe("MONTHLY");
+  });
+
   it("accepts trimmed custom event and vendor categories through validation and Mongoose", async () => {
     const event = {
       title: "Family celebration",
@@ -268,6 +289,38 @@ describe("family isolation and auth errors", () => {
     });
     expect(findSpy).toHaveBeenCalledWith(expect.objectContaining({ model: expect.any(Function) }), validId, validId, undefined);
     expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ model: expect.any(Function) }), validId, validId, { name: "Oat milk" }, undefined);
+  });
+
+  it("requires a related event when shopping is switched to event type", async () => {
+    vi.spyOn(FamilyMembership, "findOne").mockReturnValue({
+      lean: async () => ({ userId: validId, familyId: validId, role: "MEMBER" }),
+    });
+    vi.spyOn(Family, "findById").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: validId, name: "Sharmas" }) }),
+    });
+    const findSpy = vi.spyOn(resourceRepository, "findDocument").mockResolvedValue({
+      _id: validId,
+      familyId: validId,
+      shoppingType: "DAILY",
+    });
+    const updateSpy = vi.spyOn(resourceRepository, "updateDocument").mockResolvedValue({
+      _id: validId,
+      familyId: validId,
+      shoppingType: "DAILY",
+    });
+
+    await expect(updateResource("shopping", validId, validId, validId, { shoppingType: "EVENT" }))
+      .rejects.toMatchObject({ status: 400, code: "EVENT_REQUIRED" });
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    findSpy.mockResolvedValue({
+      _id: validId,
+      familyId: validId,
+      shoppingType: "EVENT",
+      relatedEvent: validId,
+    });
+    await expect(updateResource("shopping", validId, validId, validId, { status: "PURCHASED" }))
+      .resolves.toMatchObject({ shoppingType: "DAILY" });
   });
 
   it("prevents deleting a family profile with assigned records", async () => {
@@ -428,6 +481,26 @@ describe("budget aggregation presentation", () => {
         "Folk music",
         "Pet Supplies",
       ]);
+      expect(payloads[4].shoppingType).toBe("DAILY");
+    });
+
+    it("persists event shopping type and its related event", async () => {
+      const fetchMock = vi.fn(async (_path, options) => ({
+        ok: true,
+        json: async () => ({ success: true, data: { _id: validId, ...JSON.parse(options.body) } }),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      await createWorkspaceRecord("shopping", validId, {
+        title: "Table flowers",
+        shoppingType: "Event",
+        relatedEvent: validId,
+      });
+
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+        name: "Table flowers",
+        shoppingType: "EVENT",
+        relatedEvent: validId,
+      });
     });
 
     it("restores persisted custom values for editing and uses predefined values after switching", async () => {
@@ -583,13 +656,14 @@ describe("budget aggregation presentation", () => {
       const result = await fetchEventRelatedRecords(validId, eventId);
 
       expect(Object.keys(result)).toEqual([
-        "functions", "guests", "expenses", "vendors", "checklist", "schedule", "tasks", "reminders",
+        "functions", "guests", "expenses", "vendors", "checklist", "schedule", "tasks", "reminders", "shopping",
       ]);
-      expect(fetchMock).toHaveBeenCalledTimes(8);
+      expect(fetchMock).toHaveBeenCalledTimes(9);
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining([
         `/api/events/${eventId}/functions?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc`,
         `/api/guests?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&eventId=${eventId}`,
         `/api/tasks?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&relatedEvent=${eventId}`,
+        `/api/shopping?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&relatedEvent=${eventId}`,
       ]));
     });
 

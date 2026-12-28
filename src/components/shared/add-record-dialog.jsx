@@ -65,18 +65,23 @@ export function AddRecordDialog({
   const { register, handleSubmit, reset, control, setValue, formState: { errors, isSubmitting } } = useForm({
     resolver: zodResolver(schema),
     defaultValues: {
-      title: "", category: "", date: "", detail: "", phone: "", amount: "",
+      title: "", category: "", shoppingType: "Daily", date: "", detail: "", phone: "", amount: "",
       budget: "", actualPrice: "", eventId: "", relatedEvent: "", assignedTo: "", quantity: "",
       time: "", startTime: "", endTime: "", endDate: "", description: "",
       email: "", gender: "", notes: "", status: "", paidBy: "", address: "",
       otherValue: "",
     },
   });
+  const shoppingType = useWatch({ control, name: "shoppingType" });
+  const hasShoppingTypeField = config.fields.some((field) => field.name === "shoppingType");
   useEffect(() => {
     if (open) reset({ ...initialValues });
   }, [open, initialValues, reset]);
 
-  const fields = config.fields.filter((field) => field.name !== "title");
+  const fields = config.fields.filter((field) => (
+    field.name !== "title"
+    && !(hasShoppingTypeField && field.name === "relatedEvent" && shoppingType !== "Event")
+  ));
   async function submit(values) {
     setSubmitError(null);
     try {
@@ -89,6 +94,7 @@ export function AddRecordDialog({
   }
 
   const hasNoRequiredEvent = config.fields.some((field) => field.name === "eventId" && field.required) && events.length === 0;
+  const hasNoShoppingEvent = hasShoppingTypeField && shoppingType === "Event" && events.length === 0;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -107,11 +113,11 @@ export function AddRecordDialog({
           <div className="grid gap-4 sm:grid-cols-2">
             {fields.map((field) => <FormField key={field.name} field={field} register={register} control={control} setValue={setValue} error={errors[field.name]?.message} otherError={errors.otherValue?.message} events={events} members={members} />)}
           </div>
-          {hasNoRequiredEvent && <p role="status" className="text-sm text-muted-foreground">Create an event before adding this record.</p>}
+          {(hasNoRequiredEvent || hasNoShoppingEvent) && <p role="status" className="text-sm text-muted-foreground">Create an event before adding this record.</p>}
           {submitError && <p role="alert" className="text-sm text-destructive">{submitError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={isSubmitting || hasNoRequiredEvent}>{isSubmitting ? "Saving…" : (submitLabel || `Save ${config.noun}`)}</Button>
+            <Button type="submit" disabled={isSubmitting || hasNoRequiredEvent || hasNoShoppingEvent}>{isSubmitting ? "Saving…" : (submitLabel || `Save ${config.noun}`)}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -142,7 +148,7 @@ function FormField({ field, register, control, setValue, error, otherError, even
       {field.type === "textarea" ? (
         <textarea id={`field-${field.name}`} {...register(field.name)} required={field.required} placeholder={field.placeholder} rows={3} className="w-full resize-y rounded-lg border bg-white px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring" />
       ) : field.type === "select" ? (
-        <select id={`field-${field.name}`} {...selectRegistration} required={field.required} className="h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+        <select id={`field-${field.name}`} {...selectRegistration} required={field.required || (field.name === "relatedEvent" && options.length > 0)} className="h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
           <option value="">Select {field.label.toLowerCase()}</option>
           {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>

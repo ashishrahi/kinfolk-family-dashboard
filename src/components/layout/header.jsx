@@ -2,7 +2,8 @@
 
 import { Bell, ChevronDown, Menu, Search, Sparkles } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ const pageNames = {
   "/settings": "Settings",
   "/help": "Help & support",
 };
+const searchablePages = Object.entries(pageNames);
 
 function MobileNavigation({ open, onOpenChange }) {
   return (
@@ -49,7 +51,13 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
   const [signOutError, setSignOutError] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef(null);
   const currentPage = pageNames[pathname] || "Family dashboard";
+  const searchResults = searchablePages.filter(([, label]) => (
+    label.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  )).slice(0, 5);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(min-width: 1024px)");
@@ -57,6 +65,18 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
     const updateViewport = (event) => setIsDesktop(event.matches);
     mediaQuery.addEventListener("change", updateViewport);
     return () => mediaQuery.removeEventListener("change", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    function focusSearch(event) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
+      if (event.key === "Escape") setSearchOpen(false);
+    }
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
   }, []);
 
   async function signOut() {
@@ -74,6 +94,14 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
   function toggleNavigation() {
     if (window.matchMedia("(min-width: 1024px)").matches) onToggleSidebar();
     else setDrawerOpen(true);
+  }
+
+  function navigateToFirstSearchResult(event) {
+    if (event.key !== "Enter" || !searchResults.length) return;
+    event.preventDefault();
+    router.push(searchResults[0][0]);
+    setSearchQuery("");
+    setSearchOpen(false);
   }
 
   return (
@@ -99,20 +127,45 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
         </div>
       </div>
       <div className="flex items-center gap-2 sm:gap-3">
-        <label className="relative hidden w-[220px] md:block xl:w-[260px]">
+        <div className="relative hidden w-[220px] md:block xl:w-[260px]">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <input aria-label="Search" placeholder="Search anything..." className="h-9 w-full rounded-lg border-0 bg-slate-50 pl-9 pr-12 text-sm outline-none ring-1 ring-transparent transition focus:bg-white focus:ring-ring" />
-          <kbd className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded border bg-white px-1.5 py-0.5 text-[11px] text-muted-foreground">⌘ K</kbd>
-        </label>
+          <input
+            ref={searchInputRef}
+            aria-label="Find a page"
+            aria-autocomplete="list"
+            aria-controls="header-search-results"
+            placeholder="Find a page..."
+            value={searchQuery}
+            onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(true); }}
+            onFocus={() => setSearchOpen(true)}
+            onKeyDown={navigateToFirstSearchResult}
+            onBlur={() => window.setTimeout(() => setSearchOpen(false), 120)}
+            className="h-9 w-full rounded-lg border-0 bg-slate-50 pl-9 pr-12 text-sm outline-none ring-1 ring-transparent transition focus:bg-white focus:ring-ring"
+          />
+          <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border bg-white px-1.5 py-0.5 text-[11px] text-muted-foreground">Ctrl K</kbd>
+          {searchOpen && searchQuery.trim() && (
+            <nav id="header-search-results" aria-label="Page search results" className="absolute right-0 top-full z-50 mt-2 w-full overflow-hidden rounded-lg border bg-white p-1 shadow-lg">
+              {searchResults.length ? searchResults.map(([href, label]) => (
+                <Link
+                  key={href}
+                  href={href}
+                  onClick={() => { setSearchQuery(""); setSearchOpen(false); }}
+                  className="block rounded-md px-3 py-2 text-sm hover:bg-muted focus:bg-muted focus:outline-none"
+                >
+                  {label}
+                </Link>
+              )) : <p className="px-3 py-2 text-sm text-muted-foreground">No matching pages.</p>}
+            </nav>
+          )}
+        </div>
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" className="relative text-muted-foreground" aria-label="Notifications">
+              <Link href="/reminders" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label="Open reminders">
                 <Bell className="h-[18px] w-[18px]" />
-                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-rose-500 ring-2 ring-white" />
-              </Button>
+              </Link>
             </TooltipTrigger>
-            <TooltipContent>Notifications</TooltipContent>
+            <TooltipContent>Reminders</TooltipContent>
           </Tooltip>
         </TooltipProvider>
         <div className="hidden h-7 w-px bg-border sm:block" />
@@ -127,8 +180,8 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
           <DropdownMenuContent align="end" className="w-52">
             <DropdownMenuLabel><span className="block text-sm text-foreground">{user?.name || "Your profile"}</span><span className="font-normal">{user?.email || ""}</span></DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem><Sparkles className="h-4 w-4 text-primary" /> Family settings</DropdownMenuItem>
-            <DropdownMenuItem>Profile preferences</DropdownMenuItem>
+            <DropdownMenuItem asChild><Link href="/settings#family"><Sparkles className="h-4 w-4 text-primary" /> Family settings</Link></DropdownMenuItem>
+            <DropdownMenuItem asChild><Link href="/settings#profile">Profile details</Link></DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={(event) => { event.preventDefault(); void signOut(); }}>Sign out</DropdownMenuItem>
           </DropdownMenuContent>

@@ -14,7 +14,7 @@ function parseQuery(request, name, parentEventId) {
   if (!parsed.success) throw parsed.error;
   const query = parsed.data;
   const filters = definition.filters || {};
-  const filterKeys = ["status", "category", "relationship", "eventType", "rsvpStatus", "paymentStatus", "priority", "assignedTo", "relatedEvent", "isCompleted"];
+  const filterKeys = ["status", "category", "relationship", "eventType", "shoppingType", "rsvpStatus", "paymentStatus", "priority", "assignedTo", "relatedEvent", "isCompleted"];
   for (const key of filterKeys) {
     if (query[key] !== undefined && !Object.hasOwn(filters, key)) {
       throw new ApiError(400, `${key} is not a supported filter for this resource`, "INVALID_FILTER");

@@ -35,6 +35,7 @@ const avatarColors = ["bg-rose-100 text-rose-700", "bg-sky-100 text-sky-700", "b
 function matchesFilter(item, key, filter) {
   if (!filter || filter.startsWith("All ")) return true;
   if (key === "guests" || key === "reminders") return item.status === filter;
+  if (key === "shopping") return item.shoppingType === filter.toUpperCase();
   if (filter === "Other" && ["events", "budget"].includes(key)) {
     const predefined = workspaceConfig[key].fields.find((field) => field.name === "category")?.options || [];
     return item.category === "Other" || !predefined.includes(item.category);
@@ -201,11 +202,14 @@ function ChecklistView({ records, onToggle, onAction, pendingIds }) {
 }
 
 function ScheduleView({ records, onAction, pendingIds }) {
+  const orderedRecords = [...records].sort((left, right) => (
+    new Date(left.date) - new Date(right.date) || (left.time || "").localeCompare(right.time || "")
+  ));
   return (
     <Card><CardContent className="p-5 sm:p-7">
       <div className="mb-7 flex items-center gap-2 text-xs text-muted-foreground"><CalendarDays className="h-4 w-4 text-primary" />Event schedule</div>
       <div className="space-y-0">
-        {records.map((item, index) => (
+        {orderedRecords.map((item, index) => (
           <div key={item.id} className="relative flex gap-4 pb-8 last:pb-0 sm:gap-6">
             {index < records.length - 1 && <span className="absolute bottom-0 left-[67px] top-4 w-px bg-border sm:left-[79px]" />}
             <span className="w-12 shrink-0 pt-0.5 text-right text-xs font-semibold text-primary sm:w-14">{item.status}</span>
@@ -214,7 +218,7 @@ function ScheduleView({ records, onAction, pendingIds }) {
             <RecordActions record={item} onView={() => onAction("view", item)} onEdit={() => onAction("edit", item)} onDelete={() => onAction("delete", item)} disabled={pendingIds?.has(item.id)} />
           </div>
         ))}
-        {!records.length && <EmptyResults />}
+        {!orderedRecords.length && <EmptyResults />}
       </div>
     </CardContent></Card>
   );
@@ -326,11 +330,12 @@ export function WorkspacePage({ workspace }) {
   }, [workspace, family, familyLoading, familyError, reloadKey]);
 
   const filtered = useMemo(() => records.filter((item) => {
-    const searchText = `${item.title} ${item.category} ${item.detail || ""} ${item.phone || ""} ${item.description || ""}`.toLowerCase();
+    const searchText = `${item.title} ${item.category} ${item.shoppingType || ""} ${item.detail || ""} ${item.phone || ""} ${item.description || ""}`.toLowerCase();
     return searchText.includes(query.toLowerCase()) && matchesFilter(item, workspace, filter);
   }), [records, query, filter, workspace]);
   const filterOptions = useMemo(() => {
     if (["guests", "reminders"].includes(workspace)) return config.filters;
+    if (workspace === "shopping") return config.filters;
     const configured = new Set(config.filters);
     const recordCategories = records.map((item) => item.category).filter((category) => category && !configured.has(category));
     return [...config.filters, ...new Set(recordCategories)];
@@ -504,7 +509,7 @@ export function WorkspacePage({ workspace }) {
             <DialogTitle>Delete {config.noun}?</DialogTitle>
             <DialogDescription>This will permanently delete <strong>{activeRecord?.title}</strong>. Related records are not deleted automatically; dependencies may prevent this deletion.</DialogDescription>
           </DialogHeader>
-          {workspace === "events" && <p className="text-sm text-muted-foreground">Remove linked guests, expenses, vendors, functions, checklist items, schedule entries, tasks and reminders before deleting this event.</p>}
+          {workspace === "events" && <p className="text-sm text-muted-foreground">Remove linked guests, expenses, vendors, functions, checklist items, schedule entries, tasks, reminders and event shopping items before deleting this event.</p>}
           {workspace === "members" && <p className="text-sm text-muted-foreground">Reassign this member’s tasks, shopping items, reminders and checklist items before deleting their profile.</p>}
           {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
           <DialogFooter>
@@ -547,7 +552,7 @@ function TaskOrListView({ records, workspace, onToggle, onAction, pendingIds }) 
               : <ToggleStatus item={item} workspace={workspace} onToggle={onToggle} disabled={pendingIds.has(item.id)} />}
             <div className="min-w-0 flex-1">
               <p className={`truncate text-sm font-medium ${item.status === "Done" || item.status === "Purchased" || item.status === "Completed" ? "text-muted-foreground line-through" : ""}`}>{item.title}</p>
-              <p className="mt-1 truncate text-xs text-muted-foreground">{item.category}{item.detail ? ` · ${item.detail}` : ""}</p>
+              <p className="mt-1 truncate text-xs text-muted-foreground">{item.shoppingType ? `${item.shoppingType} · ` : ""}{item.category}{item.detail ? ` · ${item.detail}` : ""}</p>
               {item.description && <p className="mt-1 truncate text-xs text-muted-foreground/80">{item.description}</p>}
             </div>
             {item.date && <span className="hidden items-center gap-1 text-xs text-muted-foreground sm:flex"><Clock3 className="h-3.5 w-3.5" />{formatDate(item.date, { month: "short", day: "numeric" })}</span>}

@@ -15,7 +15,7 @@ const collectionByWorkspace = {
   schedule: "schedule",
 };
 
-const eventWorkspaces = new Set(["planning", "guests", "budget", "vendors", "checklist", "schedule", "tasks"]);
+const eventWorkspaces = new Set(["planning", "guests", "budget", "vendors", "checklist", "schedule", "tasks", "shopping"]);
 const memberWorkspaces = new Set(["tasks", "shopping", "checklist", "reminders"]);
 
 function idOf(record) {
@@ -128,8 +128,10 @@ function normalizeRecord(workspace, record, { events, members }) {
   if (workspace === "shopping") {
     return {
       ...base, title: record.name, category: categoryLabel(workspace, record.category),
-      date: record.createdAt, detail: [record.quantity, memberName(record.assignedTo)].filter(Boolean).join(" · "),
+      date: record.createdAt, detail: [record.quantity, memberName(record.assignedTo), eventName(record.relatedEvent)].filter(Boolean).join(" · "),
       amount: record.estimatedPrice, status: statusLabel(workspace, record.status, record),
+      shoppingType: labelFromEnum(record.shoppingType || "DAILY"),
+      eventId: record.relatedEvent ? idOf(record.relatedEvent) : undefined,
     };
   }
   if (workspace === "reminders") {
@@ -230,7 +232,7 @@ export async function fetchEventRelatedRecords(familyId, eventId, signal) {
     const params = new URLSearchParams({ familyId, limit: "100", sortBy: "createdAt", sortOrder: "desc", ...filter });
     return `?${params}`;
   };
-  const [functions, guests, expenses, vendors, checklist, schedule, tasks, reminders] = await Promise.all([
+  const [functions, guests, expenses, vendors, checklist, schedule, tasks, reminders, shopping] = await Promise.all([
     apiRequest(`/api/events/${eventId}/functions${queryWithFilter({})}`, { signal }),
     apiRequest(`/api/guests${queryWithFilter({ eventId })}`, { signal }),
     apiRequest(`/api/expenses${queryWithFilter({ eventId })}`, { signal }),
@@ -239,8 +241,9 @@ export async function fetchEventRelatedRecords(familyId, eventId, signal) {
     apiRequest(`/api/events/${eventId}/schedule${queryWithFilter({})}`, { signal }),
     apiRequest(`/api/tasks${queryWithFilter({ relatedEvent: eventId })}`, { signal }),
     apiRequest(`/api/reminders${queryWithFilter({ relatedEvent: eventId })}`, { signal }),
+    apiRequest(`/api/shopping${queryWithFilter({ relatedEvent: eventId })}`, { signal }),
   ]);
-  return { functions, guests, expenses, vendors, checklist, schedule, tasks, reminders };
+  return { functions, guests, expenses, vendors, checklist, schedule, tasks, reminders, shopping };
 }
 
 export async function fetchDashboardData(familyId, signal) {
@@ -343,8 +346,10 @@ function toPayload(workspace, values) {
   if (workspace === "shopping") {
     return {
       name: values.title, category: selectedCategory(values, { fallback: "" }) || undefined,
+      shoppingType: enumValue(values.shoppingType, "DAILY"),
       estimatedPrice: Number(values.amount || 0), quantity: values.quantity || "1",
       assignedTo: values.assignedTo || undefined,
+      relatedEvent: values.relatedEvent || undefined,
       actualPrice: values.actualPrice === "" ? undefined : Number(values.actualPrice),
       notes: values.notes || undefined, status: enumValue(values.status, "PENDING"),
     };
@@ -447,6 +452,7 @@ export function workspaceRecordFormValues(workspace, record) {
     budget: String(raw.budget ?? ""),
     eventId: raw.eventId ? idOf(raw.eventId) : "",
     relatedEvent: raw.relatedEvent ? idOf(raw.relatedEvent) : "",
+    shoppingType: labelFromEnum(raw.shoppingType || "DAILY"),
     assignedTo: raw.assignedTo ? idOf(raw.assignedTo) : "",
     quantity: raw.quantity || "",
     time: raw.time || "",

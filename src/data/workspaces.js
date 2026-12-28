@@ -131,13 +131,15 @@ export const workspaceConfig = {
   shopping: {
     title: "Shopping list", description: "Everything the family needs, collected in one easy list.",
     action: "Add item", placeholder: "Search shopping list...", noun: "shopping item",
-    filters: ["All categories", "Groceries", "Household", "Decor", "Party supplies"],
+    filters: ["All types", "Daily", "Weekly", "Monthly", "Household", "Event"],
     fields: [
       { name: "title", label: "Item name", placeholder: "What do you need?", required: true },
+      { name: "shoppingType", label: "Shopping type", type: "select", options: ["Daily", "Weekly", "Monthly", "Household", "Event"], required: true },
       { name: "category", label: "Category", type: "select", otherLabel: "Specify category", otherMaxLength: 60, options: ["Groceries", "Household", "Decor", "Party supplies", "Other"] },
       { name: "amount", label: "Estimated price (₹)", type: "number", placeholder: "0.00" },
       { name: "actualPrice", label: "Actual price (₹)", type: "number", placeholder: "0.00" },
       { name: "quantity", label: "Quantity", placeholder: "e.g. 2 packs" },
+      { name: "relatedEvent", label: "Event", type: "select" },
       { name: "assignedTo", label: "Assigned family member", type: "select" },
       { name: "status", label: "Status", type: "select", options: ["PENDING", "PURCHASED"] },
       { name: "notes", label: "Notes", type: "textarea" },

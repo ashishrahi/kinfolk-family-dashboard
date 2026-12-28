@@ -11,7 +11,7 @@ import EventChecklistItem from "@/models/EventChecklistItem";
 import EventScheduleItem from "@/models/EventScheduleItem";
 import {
   EVENT_STATUSES, PAYMENT_STATUSES, REMINDER_STATUSES, RSVP_STATUSES,
-  SHOPPING_STATUSES, TASK_PRIORITIES, TASK_STATUSES,
+  SHOPPING_STATUSES, SHOPPING_TYPES, TASK_PRIORITIES, TASK_STATUSES,
 } from "@/config/constants";
 import { resourceSchemas } from "@/modules/resources/resource.validation";
 import { ApiError } from "@/errors/api-error";
@@ -76,11 +76,12 @@ const definitions = {
   shopping: {
     model: ShoppingItem,
     schemas: resourceSchemas.shopping,
-    searchFields: ["name", "category", "notes"],
+    searchFields: ["name", "category", "shoppingType", "notes"],
     sortFields: ["createdAt", "name", "category", "estimatedPrice", "status"],
     dateField: "createdAt",
-    filters: { status: SHOPPING_STATUSES, category: null, assignedTo: null },
+    filters: { status: SHOPPING_STATUSES, category: null, shoppingType: SHOPPING_TYPES, assignedTo: null },
     assignedField: "assignedTo",
+    relatedEventField: "relatedEvent",
   },
   reminders: {
     model: Reminder,

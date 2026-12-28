@@ -145,21 +145,21 @@ export function Sidebar({ onNavigate, collapsed = false }) {
           {collapsed ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <div className="mt-2 flex h-11 items-center justify-center rounded-xl bg-white/[0.06]" aria-label="Profile">
+                <Link href="/settings#profile" onClick={onNavigate} className="mt-2 flex h-11 items-center justify-center rounded-xl bg-white/[0.06] transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200" aria-label="Profile settings">
                   <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#d5a890] text-xs font-semibold text-[#452f24]">{initials(user?.name)}</div>
-                </div>
+                </Link>
               </TooltipTrigger>
               <TooltipContent side="right">Profile</TooltipContent>
             </Tooltip>
           ) : (
-            <div className="mt-2 flex items-center gap-3 rounded-xl bg-white/[0.06] p-2.5">
+            <Link href="/settings#profile" onClick={onNavigate} className="mt-2 flex items-center gap-3 rounded-xl bg-white/[0.06] p-2.5 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#d5a890] text-xs font-semibold text-[#452f24]">{initials(user?.name)}</div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13px] font-medium">{user?.name || "Your profile"}</p>
                 <p className="truncate text-xs text-emerald-100/60">{family?.role === "OWNER" ? "Family admin" : "Family member"}</p>
               </div>
               <ChevronDown className="h-4 w-4 shrink-0 text-emerald-100/50" />
-            </div>
+            </Link>
           )}
         </div>
       </TooltipProvider>

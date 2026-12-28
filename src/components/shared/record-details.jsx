@@ -59,6 +59,7 @@ export function RecordDetails({ record, events, members, relatedRecords }) {
     schedule: "Schedule",
     tasks: "Tasks",
     reminders: "Reminders",
+    shopping: "Shopping items",
   };
   return (
     <div className="space-y-5">

@@ -89,6 +89,17 @@ export function DashboardPage() {
   const featuredExpenses = dashboardData.expenses.filter((expense) => expense.eventId === featuredEvent?.id);
   const featuredSpend = sumCurrencyAmounts(featuredExpenses.map((expense) => expense.amount));
   const featuredBudget = Number(featuredEvent?.budget || 0);
+  const recentRecords = [
+    ...dashboardData.members.map((item) => ({ ...item, kind: "Family member", href: "/family-members" })),
+    ...dashboardData.events.map((item) => ({ ...item, kind: "Family event", href: "/events" })),
+    ...dashboardData.tasks.map((item) => ({ ...item, kind: "Task", href: "/tasks" })),
+    ...dashboardData.reminders.map((item) => ({ ...item, kind: "Reminder", href: "/reminders" })),
+    ...dashboardData.shopping.map((item) => ({ ...item, kind: "Shopping item", href: "/shopping" })),
+    ...dashboardData.expenses.map((item) => ({ ...item, kind: "Expense", href: "/events/budget" })),
+  ].map((item) => ({ ...item, updated: new Date(item.raw?.updatedAt || item.raw?.createdAt) }))
+    .filter((item) => !Number.isNaN(item.updated.getTime()))
+    .sort((left, right) => right.updated - left.updated)
+    .slice(0, 5);
   const editValues = useMemo(
     () => activeRecord && activeWorkspace ? workspaceRecordFormValues(activeWorkspace, activeRecord) : undefined,
     [activeRecord, activeWorkspace],
@@ -212,7 +223,7 @@ export function DashboardPage() {
       {error && <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><span>{error}</span><div className="flex gap-3"><Link href="/login" className="font-medium underline underline-offset-2">Sign in</Link><button type="button" className="font-medium underline underline-offset-2" onClick={() => setReloadKey((key) => key + 1)}>Retry</button></div></div>}
       <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="mb-2 text-xs font-medium tracking-[0.01em] text-primary">Monday, November 30, 2026</p>
+          <p className="mb-2 text-xs font-medium tracking-[0.01em] text-primary">{formatDate(new Date(), { weekday: "long", year: "numeric", month: "long", day: "numeric" })}</p>
           <h1 className="text-[27px] font-semibold leading-tight tracking-[-0.035em] sm:text-[32px]">Good morning{user?.name ? `, ${user.name.split(" ")[0]}` : ""} <span aria-hidden="true">☀️</span></h1>
           <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">Here’s what’s happening with your family this week.</p>
         </div>
@@ -303,9 +314,20 @@ export function DashboardPage() {
           </Card>
 
           <Card>
-            <CardHeader className="flex-row items-center justify-between space-y-0 pb-3"><CardTitle className="text-[15px]">Recent activity</CardTitle><span className="text-xs text-muted-foreground">This week</span></CardHeader>
+            <CardHeader className="flex-row items-center justify-between space-y-0 pb-3"><div><CardTitle className="text-[15px]">Recently updated</CardTitle><p className="mt-1 text-xs text-muted-foreground">Latest family records</p></div></CardHeader>
             <CardContent className="pt-1">
-              <p className="py-5 text-sm text-muted-foreground">{loading ? "Loading activity…" : "Recent activity will appear here as your family works together."}</p>
+              <div className="divide-y">
+                {recentRecords.map((item) => (
+                  <Link key={`${item.kind}-${item.id}`} href={item.href} className="flex items-center justify-between gap-3 py-3 first:pt-1">
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">{item.title}</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">{item.kind}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><Clock3 className="h-3 w-3" />{formatDate(item.updated, { month: "short", day: "numeric" })}</span>
+                  </Link>
+                ))}
+                {!recentRecords.length && <p className="py-5 text-sm text-muted-foreground">{loading ? "Loading recent records…" : "Recently updated family records will appear here."}</p>}
+              </div>
             </CardContent>
           </Card>
 
@@ -351,7 +373,7 @@ export function DashboardPage() {
             <DialogTitle>Delete {activeWorkspace ? workspaceConfig[activeWorkspace].noun : "record"}?</DialogTitle>
             <DialogDescription>This will permanently delete <strong>{activeRecord?.title}</strong>. Related records are not deleted automatically; dependencies may prevent this deletion.</DialogDescription>
           </DialogHeader>
-          {activeWorkspace === "events" && <p className="text-sm text-muted-foreground">Remove linked event records before deleting this event.</p>}
+          {activeWorkspace === "events" && <p className="text-sm text-muted-foreground">Remove linked event records, including event shopping items, before deleting this event.</p>}
           {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>

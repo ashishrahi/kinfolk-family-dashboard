@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   EVENT_STATUSES, PAYMENT_STATUSES, REMINDER_STATUSES,
   RSVP_STATUSES, SHOPPING_STATUSES, TASK_PRIORITIES, TASK_STATUSES,
+  SHOPPING_TYPES,
 } from "@/config/constants";
 import { objectIdSchema } from "@/utils/pagination";
 
@@ -107,16 +108,23 @@ const taskCreate = z.object({
   relatedEvent: optionalId,
 }).strict();
 
-const shoppingCreate = z.object({
+const shoppingBase = z.object({
   name: requiredText(160),
+  shoppingType: z.enum(SHOPPING_TYPES).default("DAILY"),
   quantity: z.string().trim().min(1).max(80).default("1"),
   category: optionalText(60),
   estimatedPrice: money.default(0),
   actualPrice: money.optional(),
   assignedTo: optionalId,
+  relatedEvent: optionalId,
   status: z.enum(SHOPPING_STATUSES).default("PENDING"),
   notes: optionalText(),
 }).strict();
+const shoppingCreate = shoppingBase.refine((item) => item.shoppingType !== "EVENT" || item.relatedEvent, {
+  path: ["relatedEvent"],
+  message: "An event is required for event shopping",
+});
+const shoppingUpdate = updateSchema(shoppingBase);
 
 const reminderCreate = z.object({
   title: requiredText(160),
@@ -160,7 +168,7 @@ export const resourceSchemas = {
   expenses: { create: expenseCreate, update: updateSchema(expenseCreate) },
   vendors: { create: vendorCreate, update: updateSchema(vendorCreate) },
   tasks: { create: taskCreate, update: updateSchema(taskCreate) },
-  shopping: { create: shoppingCreate, update: updateSchema(shoppingCreate) },
+  shopping: { create: shoppingCreate, update: shoppingUpdate },
   reminders: { create: reminderCreate, update: updateSchema(reminderCreate) },
   functions: { create: functionCreate, update: updateSchema(functionCreate) },
   checklist: { create: checklistCreate, update: updateSchema(checklistCreate) },
@@ -177,6 +185,7 @@ export const resourceListQuerySchema = z.object({
   eventId: objectIdSchema.optional(),
   relatedEvent: objectIdSchema.optional(),
   status: z.string().max(40).optional(),
+  shoppingType: z.enum(SHOPPING_TYPES).optional(),
   category: z.string().max(60).optional(),
   relationship: z.string().max(50).optional(),
   eventType: z.string().trim().min(1).max(60).optional(),
