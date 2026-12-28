@@ -55,6 +55,7 @@ describe("authentication API session cookies", () => {
     }));
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
     expect(cookieStore.set).toHaveBeenCalledWith(
       AUTH_COOKIE_NAME,
       "signed-session-token",
@@ -81,6 +82,7 @@ describe("authentication API session cookies", () => {
     }));
 
     expect(response.status).toBe(409);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
     await expect(response.json()).resolves.toMatchObject({
       success: false,
       code: "EMAIL_ALREADY_EXISTS",
@@ -94,12 +96,16 @@ describe("authentication API session cookies", () => {
     }));
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
     expect(authService.revokeCurrentSession).toHaveBeenCalledOnce();
     expect(cookieStore.set).toHaveBeenCalledWith(
       AUTH_COOKIE_NAME,
       "",
       expect.objectContaining({
         httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
         maxAge: 0,
         expires: new Date(0),
       }),

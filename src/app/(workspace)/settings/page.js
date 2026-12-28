@@ -6,6 +6,7 @@ import { PageHeading } from "@/components/shared/page-heading";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { redirectToLogin } from "@/lib/auth-client";
 
 export default function SettingsPage() {
   const { family, user, loading, error: familyError, refresh } = useFamily();
@@ -32,6 +33,7 @@ export default function SettingsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: familyName.trim() }),
       });
+      if (response.status === 401) redirectToLogin();
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message || "Unable to update family settings.");
       await refresh();

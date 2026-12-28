@@ -38,7 +38,9 @@ export function toApiError(error) {
 export function withApiError(handler) {
   return async function apiRoute(request, context) {
     try {
-      return await handler(request, context);
+      const response = await handler(request, context);
+      response.headers.set("Cache-Control", "private, no-store, max-age=0, must-revalidate");
+      return response;
     } catch (error) {
       const apiError = toApiError(error);
       return Response.json({
@@ -48,9 +50,12 @@ export function withApiError(handler) {
         ...(apiError.details ? { errors: apiError.details } : {}),
       }, {
         status: apiError.status,
-        headers: apiError.code === "RATE_LIMITED" && apiError.details?.[0]?.retryAfter
-          ? { "Retry-After": String(apiError.details[0].retryAfter) }
-          : undefined,
+        headers: {
+          "Cache-Control": "private, no-store, max-age=0, must-revalidate",
+          ...(apiError.code === "RATE_LIMITED" && apiError.details?.[0]?.retryAfter
+            ? { "Retry-After": String(apiError.details[0].retryAfter) }
+            : {}),
+        },
       });
     }
   };

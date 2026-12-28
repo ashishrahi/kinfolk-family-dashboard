@@ -13,6 +13,7 @@ import {
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFamily } from "@/components/layout/family-context";
+import { redirectToLogin } from "@/lib/auth-client";
 import { initials } from "@/lib/utils";
 
 const pageNames = {
@@ -50,6 +51,7 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
   const { family, user } = useFamily();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
+  const signingOutRef = useRef(false);
   const [signOutError, setSignOutError] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -80,14 +82,23 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
   }, []);
 
   async function signOut() {
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
     setSignOutError(null);
     try {
       const response = await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+      if (response.status === 401) {
+        redirectToLogin();
+        return;
+      }
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message || "Unable to sign out.");
-      router.replace("/login");
+      window.localStorage.removeItem("family-dashboard-family");
+      window.location.replace("/login");
     } catch (error) {
       setSignOutError(error.message);
+    } finally {
+      signingOutRef.current = false;
     }
   }
 

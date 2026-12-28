@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState } from "react";
+import { redirectToLogin } from "@/lib/auth-client";
 
 const FamilyContext = createContext({
   families: [],
@@ -13,7 +14,8 @@ const FamilyContext = createContext({
 });
 
 async function fetchCurrentUser(signal) {
-  const response = await fetch("/api/auth/me", { credentials: "same-origin", signal });
+  const response = await fetch("/api/auth/me", { credentials: "same-origin", signal, cache: "no-store" });
+  if (response.status === 401) redirectToLogin();
   const result = await response.json();
   if (!response.ok || !result.success) {
     throw new Error(result.message || "Unable to load your family.");

@@ -1,3 +1,4 @@
+import { redirectToLogin } from "@/lib/auth-client";
 import { EVENT_TYPES, VENDOR_CATEGORIES } from "@/config/constants";
 import { workspaceConfig } from "@/data/workspaces";
 
@@ -202,6 +203,7 @@ export async function apiRequest(path, { method = "GET", body, signal, includeMe
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });
+    if (response.status === 401) redirectToLogin();
     const result = await response.json().catch(() => null);
     if (!response.ok || !result?.success) {
       const details = result?.errors?.map((item) => item.path ? `${item.path}: ${item.message}` : item.message).join("; ");
