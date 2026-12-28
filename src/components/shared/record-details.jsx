@@ -1,6 +1,7 @@
 "use client";
 
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
 
 function detailLabel(key) {
   const labels = {
@@ -15,6 +16,9 @@ function detailLabel(key) {
     estimatedPrice: "Estimated price",
     actualPrice: "Actual price",
     assignedTo: "Assigned to",
+    familyMemberId: "Family member",
+    eventIds: "Family events",
+    eventId: "Family event",
     relatedEvent: "Related event",
     responsiblePerson: "Responsible person",
     isCompleted: "Completed",
@@ -29,6 +33,7 @@ export function RecordDetails({ record, events, members, relatedRecords }) {
   const fields = Object.entries(raw).filter(([key, value]) => (
     !["_id", "familyId", "createdAt", "updatedAt", "createdBy", "__v"].includes(key)
     && value !== undefined && value !== null && value !== ""
+    && !(Array.isArray(value) && value.length === 0)
   ));
   const relationshipName = (id, list) => {
     const related = list.find((item) => item.id === String(id));
@@ -40,8 +45,18 @@ export function RecordDetails({ record, events, members, relatedRecords }) {
     ].filter(Boolean).join(" · ");
   };
   const valueFor = (key, value) => {
+    if (key === "eventIds") {
+      return (
+        <div className="flex flex-wrap gap-1">
+          {value.map((eventId) => (
+            <Badge key={String(eventId)} variant="secondary">{relationshipName(eventId, events).split(" · ")[0]}</Badge>
+          ))}
+        </div>
+      );
+    }
     if (["eventId", "relatedEvent"].includes(key)) return relationshipName(value, events);
     if (key === "assignedTo") return relationshipName(value, members);
+    if (key === "familyMemberId") return value?.name || "Not Assigned";
     if (value instanceof Date || ["date", "dateOfBirth", "startDate", "endDate", "dueDate"].includes(key)) {
       return formatDate(value, { month: "long", day: "numeric", year: "numeric" });
     }

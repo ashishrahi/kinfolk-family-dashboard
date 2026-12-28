@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Plus } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
@@ -18,8 +20,8 @@ const recordSchema = z.object({
   amount: z.string(),
   budget: z.string(),
   actualPrice: z.string(),
-  eventId: z.string(),
-  relatedEvent: z.string(),
+  eventIds: z.array(z.string()),
+  familyMemberId: z.string(),
   assignedTo: z.string(),
   quantity: z.string(),
   time: z.string(),
@@ -45,7 +47,16 @@ export function AddRecordDialog({
   const open = controlledOpen ?? localOpen;
   const setOpen = onOpenChange || setLocalOpen;
   const [submitError, setSubmitError] = useState(null);
+  const hasShoppingTypeField = config.fields.some((field) => field.name === "shoppingType");
   const schema = recordSchema.superRefine((values, context) => {
+    for (const field of config.fields.filter((item) => item.type === "multi-select" && item.required)) {
+      if (!values[field.name]?.length) {
+        context.addIssue({ code: "custom", path: [field.name], message: `Select at least one ${field.label.toLowerCase()}.` });
+      }
+    }
+    if (hasShoppingTypeField && values.shoppingType === "Event" && !values.eventIds.length) {
+      context.addIssue({ code: "custom", path: ["eventIds"], message: "Select at least one event for event shopping." });
+    }
     for (const field of config.fields.filter((item) => item.required && item.options?.some((option) => /^others?$/i.test(option)))) {
       if (/^others?$/i.test(values[field.name] || "") && !values.otherValue) {
         context.addIssue({ code: "custom", path: ["otherValue"], message: `${field.otherLabel || `Specify ${field.label.toLowerCase()}`} is required.` });
@@ -66,21 +77,21 @@ export function AddRecordDialog({
     resolver: zodResolver(schema),
     defaultValues: {
       title: "", category: "", shoppingType: "Daily", date: "", detail: "", phone: "", amount: "",
-      budget: "", actualPrice: "", eventId: "", relatedEvent: "", assignedTo: "", quantity: "",
+      budget: "", actualPrice: "", eventIds: [], familyMemberId: "", assignedTo: "", quantity: "",
       time: "", startTime: "", endTime: "", endDate: "", description: "",
       email: "", gender: "", notes: "", status: "", paidBy: "", address: "",
       otherValue: "",
     },
   });
   const shoppingType = useWatch({ control, name: "shoppingType" });
-  const hasShoppingTypeField = config.fields.some((field) => field.name === "shoppingType");
+  const selectedEventIds = useWatch({ control, name: "eventIds" }) || [];
   useEffect(() => {
-    if (open) reset({ ...initialValues });
+    if (open) reset(initialValues);
   }, [open, initialValues, reset]);
 
   const fields = config.fields.filter((field) => (
     field.name !== "title"
-    && !(hasShoppingTypeField && field.name === "relatedEvent" && shoppingType !== "Event")
+    && !(hasShoppingTypeField && field.name === "eventIds" && shoppingType !== "Event")
   ));
   async function submit(values) {
     setSubmitError(null);
@@ -93,8 +104,11 @@ export function AddRecordDialog({
     }
   }
 
-  const hasNoRequiredEvent = config.fields.some((field) => field.name === "eventId" && field.required) && events.length === 0;
-  const hasNoShoppingEvent = hasShoppingTypeField && shoppingType === "Event" && events.length === 0;
+  const existingEventAssociation = Boolean(initialValues?.eventIds?.length);
+  const hasNoRequiredEvent = config.fields.some((field) => field.name === "eventIds" && field.required)
+    && events.length === 0 && !existingEventAssociation;
+  const hasNoShoppingEvent = hasShoppingTypeField && shoppingType === "Event"
+    && events.length === 0 && !existingEventAssociation;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -111,7 +125,7 @@ export function AddRecordDialog({
             <FormField key={field.name} field={field} register={register} control={control} setValue={setValue} error={errors[field.name]?.message} />
           ))}
           <div className="grid gap-4 sm:grid-cols-2">
-            {fields.map((field) => <FormField key={field.name} field={field} register={register} control={control} setValue={setValue} error={errors[field.name]?.message} otherError={errors.otherValue?.message} events={events} members={members} />)}
+            {fields.map((field) => <FormField key={field.name} field={field} register={register} control={control} setValue={setValue} error={errors[field.name]?.message} otherError={errors.otherValue?.message} events={events} members={members} selectedEventIds={selectedEventIds} />)}
           </div>
           {(hasNoRequiredEvent || hasNoShoppingEvent) && <p role="status" className="text-sm text-muted-foreground">Create an event before adding this record.</p>}
           {submitError && <p role="alert" className="text-sm text-destructive">{submitError}</p>}
@@ -125,30 +139,72 @@ export function AddRecordDialog({
   );
 }
 
-function FormField({ field, register, control, setValue, error, otherError, events, members }) {
-  const options = field.name === "eventId" || field.name === "relatedEvent"
+function FormField({ field, register, control, setValue, error, otherError, events, members, selectedEventIds }) {
+  const options = field.name === "eventIds"
     ? events.map((item) => ({ value: item.id, label: item.name }))
-    : field.name === "assignedTo"
+    : ["assignedTo", "familyMemberId"].includes(field.name)
       ? members.map((item) => ({ value: item.id, label: item.name }))
       : (field.options || []).map((option) => ({ value: option, label: option }));
   const selectedValue = useWatch({ control, name: field.name });
   const hasOtherOption = options.some((option) => /^others?$/i.test(option.value));
   const isOtherSelected = hasOtherOption && /^others?$/i.test(selectedValue || "");
   const customRegistration = register("otherValue");
-  const selectRegistration = register(field.name, {
+  const selectRegistration = field.type === "select" ? register(field.name, {
     onChange: (event) => {
       if (!/^others?$/i.test(event.target.value)) {
         setValue("otherValue", "", { shouldValidate: true });
       }
     },
-  });
+  }) : undefined;
+  const selectedEvents = field.name === "eventIds"
+    ? options.filter((option) => selectedEventIds.includes(option.value))
+    : [];
+  function toggleEvent(eventId, checked) {
+    const next = checked
+      ? [...new Set([...selectedEventIds, eventId])]
+      : selectedEventIds.filter((selectedId) => selectedId !== eventId);
+    setValue("eventIds", next, { shouldDirty: true, shouldTouch: true, shouldValidate: true });
+  }
   return (
     <div className="block min-w-0 space-y-1.5">
-      <label htmlFor={`field-${field.name}`} className="text-xs font-medium">{field.label}</label>
+      {field.type === "multi-select"
+        ? <p id={`field-label-${field.name}`} className="text-xs font-medium">{field.label}</p>
+        : <label htmlFor={`field-${field.name}`} className="text-xs font-medium">{field.label}</label>}
       {field.type === "textarea" ? (
         <textarea id={`field-${field.name}`} {...register(field.name)} required={field.required} placeholder={field.placeholder} rows={3} className="w-full resize-y rounded-lg border bg-white px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring" />
+      ) : field.type === "multi-select" ? (
+        <div role="group" aria-labelledby={`field-label-${field.name}`} aria-describedby={error ? `error-${field.name}` : undefined} className="space-y-2">
+          <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border bg-white p-2">
+            {options.map((option) => (
+              <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted/50">
+                <Checkbox
+                  checked={selectedEventIds.includes(option.value)}
+                  onCheckedChange={(checked) => toggleEvent(option.value, checked === true)}
+                  aria-label={option.label}
+                  aria-invalid={Boolean(error)}
+                />
+                <span>{option.label}</span>
+              </label>
+            ))}
+          </div>
+          {selectedEventIds.some((id) => !options.some((option) => option.value === id)) && (
+            <p className="text-xs text-muted-foreground">Existing associations with inactive events are preserved.</p>
+          )}
+          {selectedEvents.length > 0 && (
+            <div className="flex flex-wrap gap-1.5" aria-label="Selected events">
+              {selectedEvents.map((event) => (
+                <Badge key={event.value} variant="secondary" className="gap-1">
+                  {event.label}
+                  <button type="button" aria-label={`Remove ${event.label}`} onClick={() => toggleEvent(event.value, false)}>
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
       ) : field.type === "select" ? (
-        <select id={`field-${field.name}`} {...selectRegistration} required={field.required || (field.name === "relatedEvent" && options.length > 0)} className="h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+        <select id={`field-${field.name}`} {...selectRegistration} required={field.required} className="h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
           <option value="">Select {field.label.toLowerCase()}</option>
           {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
@@ -169,7 +225,7 @@ function FormField({ field, register, control, setValue, error, otherError, even
           {otherError && <span className="block text-xs text-destructive">{otherError}</span>}
         </div>
       )}
-      {error && <span className="block text-xs text-destructive">{error}</span>}
+      {error && <span id={`error-${field.name}`} className="block text-xs text-destructive">{error}</span>}
     </div>
   );
 }

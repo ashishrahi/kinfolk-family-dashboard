@@ -20,27 +20,28 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
+import {
+  Pagination, PaginationContent, PaginationEllipsis, PaginationItem, PaginationLink,
+  PaginationNext, PaginationPrevious,
+} from "@/components/ui/pagination";
 import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatCurrency, formatDate, initials, sumCurrencyAmounts } from "@/lib/utils";
 import { workspaceConfig } from "@/data/workspaces";
 import {
   createWorkspaceRecord, deleteWorkspaceRecord, editWorkspaceRecord, fetchEventRelatedRecords,
-  fetchWorkspaceData, fetchWorkspaceRecord, updateWorkspaceRecord, workspaceRecordFormValues,
+  fetchWorkspaceData, fetchWorkspaceRecord, restoreWorkspaceRecord, updateWorkspaceRecord,
+  workspaceRecordFormValues,
 } from "@/lib/family-api";
 import { useFamily } from "@/components/layout/family-context";
 
 const avatarColors = ["bg-rose-100 text-rose-700", "bg-sky-100 text-sky-700", "bg-amber-100 text-amber-700", "bg-violet-100 text-violet-700", "bg-emerald-100 text-emerald-700"];
 
-function matchesFilter(item, key, filter) {
-  if (!filter || filter.startsWith("All ")) return true;
-  if (key === "guests" || key === "reminders") return item.status === filter;
-  if (key === "shopping") return item.shoppingType === filter.toUpperCase();
-  if (filter === "Other" && ["events", "budget"].includes(key)) {
-    const predefined = workspaceConfig[key].fields.find((field) => field.name === "category")?.options || [];
-    return item.category === "Other" || !predefined.includes(item.category);
-  }
-  return item.category === filter;
+function paginationPages(page, totalPages) {
+  if (totalPages <= 7) return Array.from({ length: totalPages }, (_, index) => index + 1);
+  if (page <= 4) return [1, 2, 3, 4, 5, "ellipsis-right", totalPages];
+  if (page >= totalPages - 3) return [1, "ellipsis-left", totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages];
+  return [1, "ellipsis-left", page - 1, page, page + 1, "ellipsis-right", totalPages];
 }
 
 function ToggleStatus({ item, workspace, onToggle, disabled }) {
@@ -55,18 +56,86 @@ function ToggleStatus({ item, workspace, onToggle, disabled }) {
   );
 }
 
-function SearchAndFilters({ config, options, query, setQuery, filter, setFilter }) {
+function SearchAndFilters({
+  config, options, query, setQuery, filter, setFilter, events, eventFilter, setEventFilter,
+  members, familyMemberFilter, setFamilyMemberFilter,
+  showFilters = true, sortOrder, setSortOrder,
+}) {
   return (
-    <div className="mb-5 flex flex-col gap-3 sm:flex-row">
+    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
       <div className="relative flex-1">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input aria-label={config.placeholder} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={config.placeholder} className="bg-white pl-9" />
       </div>
-      {config.filters.length > 1 && (
+      {showFilters && config.filters.length > 1 && (
         <select aria-label="Filter records" value={filter} onChange={(event) => setFilter(event.target.value)} className="h-10 rounded-lg border bg-white px-3 text-sm text-muted-foreground outline-none focus:ring-2 focus:ring-ring">
           {options.map((option) => <option key={option}>{option}</option>)}
         </select>
       )}
+      {events.length > 0 && (
+        <select aria-label="Filter by family event" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)} className="h-10 rounded-lg border bg-white px-3 text-sm text-muted-foreground outline-none focus:ring-2 focus:ring-ring">
+          <option value="">All family events</option>
+          {events.map((event) => <option key={event.id} value={event.id}>{event.name}</option>)}
+        </select>
+      )}
+      {config.noun === "guest" && (
+        <select aria-label="Filter by family member" value={familyMemberFilter} onChange={(event) => setFamilyMemberFilter(event.target.value)} className="h-10 rounded-lg border bg-white px-3 text-sm text-muted-foreground outline-none focus:ring-2 focus:ring-ring">
+          <option value="">All Family Members</option>
+          <option value="unassigned">Not Assigned</option>
+          {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+        </select>
+      )}
+      <select aria-label="Sort records" value={sortOrder} onChange={(event) => setSortOrder(event.target.value)} className="h-10 rounded-lg border bg-white px-3 text-sm text-muted-foreground outline-none focus:ring-2 focus:ring-ring">
+        <option value="desc">Newest first</option>
+        <option value="asc">Oldest first</option>
+      </select>
+    </div>
+  );
+}
+
+function PaginationControls({ meta, pageSize, onPageChange, onPageSizeChange }) {
+  const start = meta.total ? (meta.page - 1) * meta.limit + 1 : 0;
+  const end = Math.min(meta.page * meta.limit, meta.total);
+  const pages = paginationPages(meta.page, meta.totalPages);
+  return (
+    <div className="mt-5 flex flex-col items-center justify-between gap-3 sm:flex-row">
+      <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground sm:justify-start">
+        <span>Showing {start}–{end} of {meta.total} records</span>
+        <label className="flex items-center gap-2">
+          <span>Rows per page</span>
+          <select
+            aria-label="Rows per page"
+            value={pageSize}
+            onChange={(event) => onPageSizeChange(Number(event.target.value))}
+            className="h-8 rounded-md border bg-white px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-ring"
+          >
+            {[10, 20, 50].map((size) => <option key={size} value={size}>{size}</option>)}
+          </select>
+        </label>
+      </div>
+      <Pagination>
+        <PaginationContent>
+          <PaginationItem>
+            <PaginationPrevious disabled={!meta.hasPrevPage} onClick={() => onPageChange(meta.page - 1)} />
+          </PaginationItem>
+          {pages.map((page) => typeof page === "number"
+            ? (
+              <PaginationItem key={page}>
+                <PaginationLink
+                  isActive={page === meta.page}
+                  aria-label={`Go to page ${page}`}
+                  onClick={() => onPageChange(page)}
+                >
+                  {page}
+                </PaginationLink>
+              </PaginationItem>
+            )
+            : <PaginationItem key={page}><PaginationEllipsis /></PaginationItem>)}
+          <PaginationItem>
+            <PaginationNext disabled={!meta.hasNextPage} onClick={() => onPageChange(meta.page + 1)} />
+          </PaginationItem>
+        </PaginationContent>
+      </Pagination>
     </div>
   );
 }
@@ -130,7 +199,7 @@ function EventCards({ records, onAction, pendingIds }) {
 function RecordTable({ records, workspace, onAction, pendingIds }) {
   const isGuestList = workspace === "guests";
   const columns = isGuestList
-    ? ["Guest", "Family / group", "Phone number", "Attendees", "RSVP"]
+    ? ["Guest", "Family Member", "Family / group", "Phone number", "Attendees", "RSVP"]
     : workspace === "budget"
       ? ["Expense", "Category", "Date", "Payment", "Amount"]
       : ["Vendor", "Category", "Contact", "Payment status", "Amount"];
@@ -142,6 +211,7 @@ function RecordTable({ records, workspace, onAction, pendingIds }) {
             <div className="min-w-0">
               <p className="truncate text-sm font-medium">{item.title}</p>
               <p className="mt-1 truncate text-xs text-muted-foreground">{item.category} · {item.detail || formatDate(item.date, { month: "short", day: "numeric" })}</p>
+              {isGuestList && <p className="mt-1 text-xs text-muted-foreground">{item.familyMemberName || "Not Assigned"}</p>}
               {isGuestList && <p className="mt-1 text-xs text-muted-foreground">{item.amount || 1} attendee{Number(item.amount || 1) === 1 ? "" : "s"}</p>}
             </div>
             <div className="flex shrink-0 flex-col items-end gap-1.5">
@@ -159,6 +229,7 @@ function RecordTable({ records, workspace, onAction, pendingIds }) {
             {records.map((item) => (
               <TableRow key={item.id}>
                 <TableCell className="font-medium">{item.title}</TableCell>
+                {isGuestList && <TableCell className="text-muted-foreground">{item.familyMemberName || "Not Assigned"}</TableCell>}
                 <TableCell className="text-muted-foreground">{item.category}</TableCell>
                 <TableCell className="text-muted-foreground">{isGuestList || workspace === "vendors" ? item.detail : formatDate(item.date, { month: "short", day: "numeric", year: "numeric" })}</TableCell>
                 <TableCell>{isGuestList ? `${item.amount || 1} attendee${Number(item.amount || 1) === 1 ? "" : "s"}` : <StatusBadge>{item.status}</StatusBadge>}</TableCell>
@@ -249,9 +320,9 @@ function PlanningView({ records, onAction, pendingIds }) {
   );
 }
 
-function SummaryStrip({ workspace, records, events }) {
+function SummaryStrip({ workspace, records, events, total }) {
   const confirmedGuests = records.filter((item) => item.status === "Confirmed").length;
-  if (workspace === "guests") return <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">{[["Invited", records.length], ["Confirmed", confirmedGuests], ["Awaiting RSVP", records.filter((item) => item.status === "Pending").length], ["Attendees", records.reduce((sum, item) => sum + Number(item.amount || 1), 0)]].map(([label, value]) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-2 text-xl font-semibold">{value}</p></CardContent></Card>)}</div>;
+  if (workspace === "guests") return <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">{[["Invited", total], ["Confirmed", confirmedGuests], ["Awaiting RSVP", records.filter((item) => item.status === "Pending").length], ["Attendees", records.reduce((sum, item) => sum + Number(item.amount || 1), 0)]].map(([label, value]) => <Card key={label}><CardContent className="p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-2 text-xl font-semibold">{value}</p></CardContent></Card>)}</div>;
   if (workspace === "budget") {
     const estimated = sumCurrencyAmounts(events.map((event) => event.budget));
     const spent = sumCurrencyAmounts(records.map((record) => record.amount));
@@ -281,7 +352,16 @@ export function WorkspacePage({ workspace }) {
   const [members, setMembers] = useState([]);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(config.filters[0]);
+  const [eventFilter, setEventFilter] = useState("");
+  const [familyMemberFilter, setFamilyMemberFilter] = useState("");
   const [reminderView, setReminderView] = useState("Upcoming");
+  const [inactive, setInactive] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [sortOrder, setSortOrder] = useState("desc");
+  const [meta, setMeta] = useState({
+    page: 1, limit: 10, total: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [pendingIds, setPendingIds] = useState(() => new Set());
@@ -295,6 +375,19 @@ export function WorkspacePage({ workspace }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(null);
   const [deleteError, setDeleteError] = useState(null);
+  const [successMessage, setSuccessMessage] = useState("");
+
+  useEffect(() => {
+    setPage(1);
+    setPageSize(10);
+    setQuery("");
+    setFilter(config.filters[0]);
+    setEventFilter("");
+    setFamilyMemberFilter("");
+    setReminderView("Upcoming");
+    setInactive(false);
+    setSortOrder("desc");
+  }, [workspace, config]);
 
   useEffect(() => {
     if (familyLoading) {
@@ -306,6 +399,7 @@ export function WorkspacePage({ workspace }) {
       setRecords([]);
       setEvents([]);
       setMembers([]);
+      setMeta({ page: 1, limit: pageSize, total: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false });
       setError(familyError || "Sign in to load family records.");
       setLoading(false);
       return undefined;
@@ -314,25 +408,60 @@ export function WorkspacePage({ workspace }) {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fetchWorkspaceData(workspace, family.id, controller.signal)
+    fetchWorkspaceData(workspace, family.id, controller.signal, {
+      page,
+      limit: pageSize,
+      search: query,
+      filter,
+      eventFilter,
+      familyMemberFilter,
+      inactive,
+      reminderView,
+      sortOrder,
+    })
       .then((result) => {
+        if (controller.signal.aborted) return;
         setRecords(result.records);
         setEvents(result.events);
         setMembers(result.members);
+        setMeta(result.meta);
+        if (result.meta.totalPages > 0 && page > result.meta.totalPages) {
+          setPage(result.meta.totalPages);
+        }
       })
       .catch((requestError) => {
-        if (requestError.name !== "AbortError") setError(requestError.message);
+        if (!controller.signal.aborted && requestError.name !== "AbortError") setError(requestError.message);
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [workspace, family, familyLoading, familyError, reloadKey]);
+  }, [workspace, family, familyLoading, familyError, page, pageSize, query, filter, eventFilter, familyMemberFilter, inactive, reminderView, sortOrder, reloadKey]);
 
-  const filtered = useMemo(() => records.filter((item) => {
-    const searchText = `${item.title} ${item.category} ${item.shoppingType || ""} ${item.detail || ""} ${item.phone || ""} ${item.description || ""}`.toLowerCase();
-    return searchText.includes(query.toLowerCase()) && matchesFilter(item, workspace, filter);
-  }), [records, query, filter, workspace]);
+  const updateQuery = (value) => {
+    setQuery(value);
+    setPage(1);
+  };
+  const updateFilter = (value) => {
+    setFilter(value);
+    setPage(1);
+  };
+  const updateEventFilter = (value) => {
+    setEventFilter(value);
+    setPage(1);
+  };
+  const updateFamilyMemberFilter = (value) => {
+    setFamilyMemberFilter(value);
+    setPage(1);
+  };
+  const updateSortOrder = (value) => {
+    setSortOrder(value);
+    setPage(1);
+  };
+  const updatePageSize = (value) => {
+    setPageSize(value);
+    setPage(1);
+  };
   const filterOptions = useMemo(() => {
     if (["guests", "reminders"].includes(workspace)) return config.filters;
     if (workspace === "shopping") return config.filters;
@@ -347,6 +476,7 @@ export function WorkspacePage({ workspace }) {
 
   async function handleRecordAction(action, record) {
     setActiveRecord(record);
+    setSuccessMessage("");
     if (action === "delete") {
       setDeleteError(null);
       setDeleteOpen(true);
@@ -378,13 +508,14 @@ export function WorkspacePage({ workspace }) {
 
   async function addRecord(values) {
     const item = await createWorkspaceRecord(workspace, family.id, values, { events, members });
-    setRecords((current) => [item, ...current]);
+    setReloadKey((key) => key + 1);
     return item;
   }
   async function saveRecord(values) {
     const updated = await editWorkspaceRecord(workspace, family.id, activeRecord, values, events, members);
     setRecords((current) => current.map((item) => item.id === updated.id ? updated : item));
     setActiveRecord(updated);
+    setReloadKey((key) => key + 1);
     return updated;
   }
   async function confirmDelete() {
@@ -395,6 +526,8 @@ export function WorkspacePage({ workspace }) {
     try {
       await deleteWorkspaceRecord(workspace, family.id, activeRecord);
       setRecords((current) => current.filter((item) => item.id !== id));
+      setReloadKey((key) => key + 1);
+      setSuccessMessage("Record moved to inactive.");
       setDeleteOpen(false);
       setActiveRecord(null);
     } catch (requestError) {
@@ -403,6 +536,25 @@ export function WorkspacePage({ workspace }) {
       setPendingIds((current) => {
         const next = new Set(current);
         next.delete(id);
+        return next;
+      });
+    }
+  }
+  async function restoreRecord(record) {
+    if (pendingIds.has(record.id)) return;
+    setPendingIds((current) => new Set(current).add(record.id));
+    setError(null);
+    try {
+      await restoreWorkspaceRecord(workspace, family.id, record);
+      setRecords((current) => current.filter((item) => item.id !== record.id));
+      setReloadKey((key) => key + 1);
+      setSuccessMessage("Record restored.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setPendingIds((current) => {
+        const next = new Set(current);
+        next.delete(record.id);
         return next;
       });
     }
@@ -422,6 +574,7 @@ export function WorkspacePage({ workspace }) {
         workspace, family.id, { ...currentRecord, status: nextStatus }, events, members,
       );
       setRecords((current) => current.map((item) => item.id === id ? updated : item));
+      setReloadKey((key) => key + 1);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -442,40 +595,68 @@ export function WorkspacePage({ workspace }) {
     setReloadKey((key) => key + 1);
   };
 
-  const shownRecords = workspace === "reminders"
-    ? filtered.filter((item) => item.status === reminderView)
-    : filtered;
+  const shownRecords = records;
 
   return (
     <>
       <PageHeading eyebrow={workspace.startsWith("event") || ["planning", "guests", "budget", "vendors", "checklist", "schedule"].includes(workspace) ? "Family events" : "Family life"} title={config.title} description={config.description} />
       {errorMessage && <ErrorNotice message={errorMessage} onRetry={retryLoading} />}
+      {successMessage && <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{successMessage}</p>}
       {loading && <LoadingRecords />}
       {workspace === "planning" && <div className="mb-4 flex justify-end">{family && <AddRecordDialog config={config} onAdd={addRecord} events={events} members={members} />}</div>}
       {workspace === "reminders" && (
         <div role="tablist" aria-label="Reminder status" className="mb-5 flex w-fit rounded-lg bg-slate-100 p-1">
-          {["Upcoming", "Past", "Completed"].map((view) => <button key={view} type="button" role="tab" aria-selected={reminderView === view} onClick={() => setReminderView(view)} className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${reminderView === view ? "bg-white text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{view}</button>)}
+          {["Upcoming", "Past", "Completed"].map((view) => <button key={view} type="button" role="tab" aria-selected={reminderView === view} onClick={() => { setReminderView(view); setPage(1); }} className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${reminderView === view ? "bg-white text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>{view}</button>)}
         </div>
       )}
-      <SearchAndFilters config={config} options={filterOptions} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} />
-      {!loading && <SummaryStrip workspace={workspace} records={records} events={events} />}
-      <div className="mb-4 flex items-center justify-between">
-        <p className="text-xs text-muted-foreground">{shownRecords.length} {workspace === "members" ? "family members" : workspace === "events" ? "events" : config.noun + (shownRecords.length === 1 ? "" : "s")}</p>
-        {family && workspace !== "planning" && <AddRecordDialog config={config} onAdd={addRecord} events={events} members={members} />}
-      </div>
-      {!loading && workspace === "planning"
+      <SearchAndFilters
+        config={config}
+        options={filterOptions}
+        query={query}
+        setQuery={updateQuery}
+        filter={filter}
+        setFilter={updateFilter}
+        events={events}
+        eventFilter={eventFilter}
+        setEventFilter={updateEventFilter}
+        members={members}
+        familyMemberFilter={familyMemberFilter}
+        setFamilyMemberFilter={updateFamilyMemberFilter}
+        showFilters={workspace !== "reminders"}
+        sortOrder={sortOrder}
+        setSortOrder={updateSortOrder}
+      />
+      {!loading && !errorMessage && !inactive && page === 1 && meta.total <= pageSize && <SummaryStrip workspace={workspace} records={records} events={events} total={meta.total} />}
+      {!errorMessage && <div className="mb-4 flex items-center justify-between">
+        <p className="text-xs text-muted-foreground">{meta.total} {inactive ? "inactive records" : workspace === "members" ? "family members" : workspace === "events" ? "events" : config.noun + (meta.total === 1 ? "" : "s")}</p>
+        <div className="flex items-center gap-2">
+          <Button type="button" variant={inactive ? "default" : "outline"} size="sm" onClick={() => { setInactive((value) => !value); setPage(1); setSuccessMessage(""); }}>{inactive ? "View active" : "View inactive"}</Button>
+          {!inactive && family && workspace !== "planning" && <AddRecordDialog config={config} onAdd={addRecord} events={events} members={members} />}
+        </div>
+      </div>}
+      {!loading && !errorMessage && inactive
+        ? <InactiveRecords records={shownRecords} onRestore={restoreRecord} pendingIds={pendingIds} />
+        : !loading && !errorMessage && workspace === "planning"
         ? <PlanningView records={shownRecords} onAction={handleRecordAction} pendingIds={pendingIds} />
-        : !loading && workspace === "members"
+        : !loading && !errorMessage && workspace === "members"
         ? <MemberCards records={shownRecords} onAction={handleRecordAction} pendingIds={pendingIds} />
-        : !loading && workspace === "events"
+        : !loading && !errorMessage && workspace === "events"
           ? <EventCards records={shownRecords} onAction={handleRecordAction} pendingIds={pendingIds} />
-          : !loading && workspace === "checklist"
+          : !loading && !errorMessage && workspace === "checklist"
             ? <ChecklistView records={shownRecords} onToggle={toggleRecord} onAction={handleRecordAction} pendingIds={pendingIds} />
-            : !loading && workspace === "schedule"
+            : !loading && !errorMessage && workspace === "schedule"
               ? <ScheduleView records={shownRecords} onAction={handleRecordAction} pendingIds={pendingIds} />
-              : !loading && ["guests", "budget", "vendors"].includes(workspace)
+              : !loading && !errorMessage && ["guests", "budget", "vendors"].includes(workspace)
                 ? <RecordTable records={shownRecords} workspace={workspace} onAction={handleRecordAction} pendingIds={pendingIds} />
-                : !loading && <TaskOrListView records={shownRecords} workspace={workspace} onToggle={toggleRecord} onAction={handleRecordAction} pendingIds={pendingIds} />}
+                : !loading && !errorMessage && <TaskOrListView records={shownRecords} workspace={workspace} onToggle={toggleRecord} onAction={handleRecordAction} pendingIds={pendingIds} />}
+      {!loading && !errorMessage && (
+        <PaginationControls
+          meta={meta}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={updatePageSize}
+        />
+      )}
       <Dialog open={viewOpen} onOpenChange={setViewOpen}>
         <DialogContent>
           <DialogHeader>
@@ -506,21 +687,40 @@ export function WorkspacePage({ workspace }) {
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete {config.noun}?</DialogTitle>
-            <DialogDescription>This will permanently delete <strong>{activeRecord?.title}</strong>. Related records are not deleted automatically; dependencies may prevent this deletion.</DialogDescription>
+            <DialogTitle>Move {config.noun} to inactive?</DialogTitle>
+            <DialogDescription><strong>{activeRecord?.title}</strong> will be hidden from active records. You can restore it later.</DialogDescription>
           </DialogHeader>
-          {workspace === "events" && <p className="text-sm text-muted-foreground">Remove linked guests, expenses, vendors, functions, checklist items, schedule entries, tasks, reminders and event shopping items before deleting this event.</p>}
-          {workspace === "members" && <p className="text-sm text-muted-foreground">Reassign this member’s tasks, shopping items, reminders and checklist items before deleting their profile.</p>}
           {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>
             <Button type="button" variant="destructive" onClick={confirmDelete} disabled={!activeRecord || pendingIds.has(activeRecord.id)}>
-              {activeRecord && pendingIds.has(activeRecord.id) ? "Deleting…" : "Delete"}
+              {activeRecord && pendingIds.has(activeRecord.id) ? "Moving…" : "Move to inactive"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+function InactiveRecords({ records, onRestore, pendingIds }) {
+  return (
+    <Card>
+      <div className="divide-y">
+        {records.map((record) => (
+          <div key={record.id} className="flex items-center gap-3 px-4 py-4 sm:px-5">
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium">{record.title}</p>
+              <p className="mt-1 truncate text-xs text-muted-foreground">{[record.category, record.detail].filter(Boolean).join(" · ")}</p>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => onRestore(record)} disabled={pendingIds.has(record.id)}>
+              {pendingIds.has(record.id) ? "Restoring…" : "Restore"}
+            </Button>
+          </div>
+        ))}
+        {!records.length && <EmptyResults />}
+      </div>
+    </Card>
   );
 }
 

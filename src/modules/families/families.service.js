@@ -75,11 +75,17 @@ export async function addMember(userId, familyIdValue, email) {
   requireRole(membership, ["OWNER"]);
   const user = await familiesRepository.findUserByEmail(email);
   if (!user) throw new ApiError(404, "An account with that email was not found", "USER_NOT_FOUND");
-  const familyMembership = await familiesRepository.createMembership({
-    familyId,
-    userId: user._id,
-    role: "MEMBER",
-  });
+  let familyMembership = await familiesRepository.findMembership(user._id, familyId);
+  if (familyMembership?.isActive !== false) {
+    if (familyMembership) throw new ApiError(409, "This account is already a family member", "MEMBERSHIP_ALREADY_EXISTS");
+    familyMembership = await familiesRepository.createMembership({
+      familyId,
+      userId: user._id,
+      role: "MEMBER",
+    });
+  } else {
+    familyMembership = await familiesRepository.restoreMembership(user._id, familyId);
+  }
   return {
     userId: String(user._id),
     name: user.name,
@@ -99,6 +105,20 @@ export async function removeMember(ownerId, familyIdValue, memberIdValue) {
   if (targetMembership.role === "OWNER") {
     throw new ApiError(409, "Owner membership cannot be removed", "OWNER_MEMBERSHIP_PROTECTED");
   }
-  await familiesRepository.deleteMembership(memberId, familyId);
+  await familiesRepository.deleteMembership(memberId, familyId, ownerId);
   return { userId: String(memberId), removed: true };
+}
+
+export async function restoreMember(ownerId, familyIdValue, memberIdValue) {
+  const familyId = parseObjectId(familyIdValue, "familyId");
+  const memberId = parseObjectId(memberIdValue, "userId");
+  const { membership } = await requireFamilyMembership(ownerId, familyId);
+  requireRole(membership, ["OWNER"]);
+  const targetMembership = await familiesRepository.findMembership(memberId, familyId);
+  if (!targetMembership) throw new ApiError(404, "Family member account not found", "MEMBERSHIP_NOT_FOUND");
+  if (targetMembership.role === "OWNER") {
+    throw new ApiError(409, "Owner membership cannot be restored", "OWNER_MEMBERSHIP_PROTECTED");
+  }
+  const restored = await familiesRepository.restoreMembership(memberId, familyId);
+  return { userId: String(memberId), restored: restored.isActive !== false };
 }

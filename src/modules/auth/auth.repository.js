@@ -24,7 +24,7 @@ export function createMembership(values, session) {
 }
 
 export function listUserFamilies(userId) {
-  return FamilyMembership.find({ userId })
+  return FamilyMembership.find({ userId, isActive: { $ne: false } })
     .select("familyId role")
     .populate({ path: "familyId", select: "name createdAt" })
     .sort({ createdAt: 1 })

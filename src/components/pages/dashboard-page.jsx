@@ -52,6 +52,7 @@ export function DashboardPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionError, setActionError] = useState(null);
+  const [successMessage, setSuccessMessage] = useState("");
 
   useEffect(() => {
     if (familyLoading) return undefined;
@@ -86,7 +87,7 @@ export function DashboardPage() {
   const taskList = dashboardData.tasks.filter((task) => task.status !== "Done");
   const upcomingReminders = dashboardData.reminders.filter((reminder) => reminder.status === "Upcoming").length;
   const featuredEvent = eventList[0];
-  const featuredExpenses = dashboardData.expenses.filter((expense) => expense.eventId === featuredEvent?.id);
+  const featuredExpenses = dashboardData.expenses.filter((expense) => expense.eventIds?.includes(featuredEvent?.id));
   const featuredSpend = sumCurrencyAmounts(featuredExpenses.map((expense) => expense.amount));
   const featuredBudget = Number(featuredEvent?.budget || 0);
   const recentRecords = [
@@ -149,6 +150,7 @@ export function DashboardPage() {
     setActiveRecord(record);
     setActiveWorkspace(workspace);
     setActionError(null);
+    setSuccessMessage("");
     if (action === "delete") {
       setDeleteOpen(true);
       return;
@@ -205,6 +207,7 @@ export function DashboardPage() {
         [collection]: current[collection].filter((item) => item.id !== id),
       }));
       if (activeWorkspace === "events") setEventOptions((current) => current.filter((event) => event.id !== id));
+      setSuccessMessage("Record moved to inactive.");
       setDeleteOpen(false);
       setActiveRecord(null);
     } catch (requestError) {
@@ -221,6 +224,7 @@ export function DashboardPage() {
   return (
     <>
       {error && <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><span>{error}</span><div className="flex gap-3"><Link href="/login" className="font-medium underline underline-offset-2">Sign in</Link><button type="button" className="font-medium underline underline-offset-2" onClick={() => setReloadKey((key) => key + 1)}>Retry</button></div></div>}
+      {successMessage && <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{successMessage}</p>}
       <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="mb-2 text-xs font-medium tracking-[0.01em] text-primary">{formatDate(new Date(), { weekday: "long", year: "numeric", month: "long", day: "numeric" })}</p>
@@ -370,15 +374,14 @@ export function DashboardPage() {
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete {activeWorkspace ? workspaceConfig[activeWorkspace].noun : "record"}?</DialogTitle>
-            <DialogDescription>This will permanently delete <strong>{activeRecord?.title}</strong>. Related records are not deleted automatically; dependencies may prevent this deletion.</DialogDescription>
+            <DialogTitle>Move {activeWorkspace ? workspaceConfig[activeWorkspace].noun : "record"} to inactive?</DialogTitle>
+            <DialogDescription><strong>{activeRecord?.title}</strong> will be hidden from active records. You can restore it later.</DialogDescription>
           </DialogHeader>
-          {activeWorkspace === "events" && <p className="text-sm text-muted-foreground">Remove linked event records, including event shopping items, before deleting this event.</p>}
           {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>
             <Button type="button" variant="destructive" onClick={deleteRecord} disabled={!activeRecord || pendingActions.has(activeRecord.id)}>
-              {activeRecord && pendingActions.has(activeRecord.id) ? "Deleting…" : "Delete"}
+              {activeRecord && pendingActions.has(activeRecord.id) ? "Moving…" : "Move to inactive"}
             </Button>
           </DialogFooter>
         </DialogContent>

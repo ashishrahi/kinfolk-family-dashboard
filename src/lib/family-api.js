@@ -19,7 +19,21 @@ const eventWorkspaces = new Set(["planning", "guests", "budget", "vendors", "che
 const memberWorkspaces = new Set(["tasks", "shopping", "checklist", "reminders"]);
 
 function idOf(record) {
-  return String(record._id || record.id);
+  if (typeof record === "string") return record;
+  return String(record?._id || record?.id || record);
+}
+
+function eventIdsOf(record) {
+  const eventIds = Array.isArray(record.eventIds)
+    ? record.eventIds
+    : [record.eventId || record.relatedEvent].filter(Boolean);
+  return eventIds.map(idOf);
+}
+
+function eventIdsForValues(values) {
+  return Array.isArray(values.eventIds)
+    ? values.eventIds
+    : [values.eventId || values.relatedEvent].filter(Boolean);
 }
 
 function labelFromEnum(value = "") {
@@ -77,7 +91,9 @@ function normalizeRecord(workspace, record, { events, members }) {
   const memberName = (id) => relatedName(id, members);
   const eventName = (id) => relatedName(id, events);
   const eventRecord = (id) => relatedRecord(id, events);
-  const base = { id: idOf(record), raw: record };
+  const eventIds = eventIdsOf(record);
+  const associatedEventNames = eventIds.map(eventName).filter(Boolean);
+  const base = { id: idOf(record), raw: record, eventNames: associatedEventNames };
 
   if (workspace === "members") {
     return { ...base, title: record.name, category: record.relationship, date: record.dateOfBirth, detail: record.email, phone: record.phone };
@@ -86,8 +102,8 @@ function normalizeRecord(workspace, record, { events, members }) {
     const time = [record.startTime, record.endTime].filter(Boolean).join(" – ");
     return {
       ...base, title: record.name, category: record.venue, date: record.date,
-      detail: eventName(record.eventId), time, description: record.description,
-      eventId: idOf(record.eventId),
+      detail: associatedEventNames.join(" · "), time, description: record.description,
+      eventIds,
     };
   }
   if (workspace === "events") {
@@ -98,71 +114,76 @@ function normalizeRecord(workspace, record, { events, members }) {
     };
   }
   if (workspace === "guests") {
+    const familyMemberId = record.familyMemberId?._id || record.familyMemberId;
     return {
       ...base, title: record.name, category: record.group, date: record.createdAt,
       detail: record.phone, amount: record.numberOfAttendees,
-      status: statusLabel(workspace, record.rsvpStatus, record), eventId: idOf(record.eventId),
+      status: statusLabel(workspace, record.rsvpStatus, record), eventIds,
+      familyMemberName: record.familyMemberId?.name || memberName(familyMemberId) || "Not Assigned",
     };
   }
   if (workspace === "budget") {
     return {
       ...base, title: record.title, category: record.category, date: record.date,
       detail: record.paidBy || record.notes, amount: record.amount,
-      status: statusLabel(workspace, record.paymentStatus, record), eventId: idOf(record.eventId),
+      status: statusLabel(workspace, record.paymentStatus, record), eventIds,
     };
   }
   if (workspace === "vendors") {
     return {
       ...base, title: record.name, category: categoryLabel(workspace, record.category),
       date: record.createdAt, detail: record.phone, amount: record.amount,
-      status: statusLabel(workspace, record.paymentStatus, record), eventId: idOf(record.eventId),
+      status: statusLabel(workspace, record.paymentStatus, record), eventIds,
     };
   }
   if (workspace === "tasks") {
     return {
       ...base, title: record.title, category: priorityLabel(record.priority), date: record.dueDate,
-      detail: [memberName(record.assignedTo), eventName(record.relatedEvent)].filter(Boolean).join(" · "),
-      status: statusLabel(workspace, record.status, record), description: record.description,
+      detail: [memberName(record.assignedTo), ...associatedEventNames].filter(Boolean).join(" · "),
+      status: statusLabel(workspace, record.status, record), description: record.description, eventIds,
     };
   }
   if (workspace === "shopping") {
     return {
       ...base, title: record.name, category: categoryLabel(workspace, record.category),
-      date: record.createdAt, detail: [record.quantity, memberName(record.assignedTo), eventName(record.relatedEvent)].filter(Boolean).join(" · "),
+      date: record.createdAt, detail: [record.quantity, memberName(record.assignedTo), ...associatedEventNames].filter(Boolean).join(" · "),
       amount: record.estimatedPrice, status: statusLabel(workspace, record.status, record),
       shoppingType: labelFromEnum(record.shoppingType || "DAILY"),
-      eventId: record.relatedEvent ? idOf(record.relatedEvent) : undefined,
+      eventIds,
     };
   }
   if (workspace === "reminders") {
     return {
-      ...base, title: record.title, category: eventName(record.relatedEvent),
+      ...base, title: record.title, category: associatedEventNames.join(" · "),
       date: record.date, detail: [record.time, memberName(record.assignedTo)].filter(Boolean).join(" · "),
-      status: statusLabel(workspace, record.status, record), description: record.description,
+      status: statusLabel(workspace, record.status, record), description: record.description, eventIds,
     };
   }
   if (workspace === "checklist") {
     return {
       ...base, title: record.title, category: priorityLabel(record.priority), date: record.dueDate,
       detail: memberName(record.assignedTo), status: statusLabel(workspace, record.isCompleted, record),
-      eventId: idOf(record.eventId),
+      eventIds,
     };
   }
   return {
     ...base, title: record.title, category: record.description,
-    date: eventRecord(record.eventId)?.startDate, time: record.time,
-    detail: record.responsiblePerson, eventName: eventName(record.eventId),
-    eventVenue: eventRecord(record.eventId)?.location,
-    status: record.time, eventId: idOf(record.eventId),
+    date: eventIds.length ? eventRecord(eventIds[0])?.startDate : undefined, time: record.time,
+    detail: record.responsiblePerson, eventName: associatedEventNames.join(" · "),
+    eventVenue: eventIds.length ? eventRecord(eventIds[0])?.location : undefined,
+    status: record.time, eventIds,
   };
 }
 
-function queryUrl(path, familyId) {
+function queryUrl(path, familyId, query = {}) {
   const params = new URLSearchParams({ familyId, limit: "100", sortBy: "createdAt", sortOrder: "desc" });
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+  }
   return `${path}?${params}`;
 }
 
-export async function apiRequest(path, { method = "GET", body, signal } = {}) {
+export async function apiRequest(path, { method = "GET", body, signal, includeMeta = false } = {}) {
   const controller = new AbortController();
   let timedOut = false;
   const timeoutId = setTimeout(() => {
@@ -186,7 +207,7 @@ export async function apiRequest(path, { method = "GET", body, signal } = {}) {
       const details = result?.errors?.map((item) => item.path ? `${item.path}: ${item.message}` : item.message).join("; ");
       throw new Error([result?.message, details].filter(Boolean).join(" — ") || `Request failed with status ${response.status}.`);
     }
-    return result.data;
+    return includeMeta ? { data: result.data, meta: result.meta } : result.data;
   } catch (error) {
     if (timedOut) throw new Error("The request timed out. Please try again.");
     throw error;
@@ -196,9 +217,37 @@ export async function apiRequest(path, { method = "GET", body, signal } = {}) {
   }
 }
 
-export async function fetchWorkspaceData(workspace, familyId, signal) {
+function workspaceFilters(workspace, { filter, eventFilter, reminderView }) {
+  const params = {};
+  if (eventFilter) params.eventId = eventFilter;
+  if (workspace === "reminders") {
+    params.period = reminderView.toUpperCase();
+  } else if (filter && !filter.startsWith("All ")) {
+    if (workspace === "guests") params.rsvpStatus = enumValue(filter);
+    else if (workspace === "events") params.eventType = enumValue(filter);
+    else if (workspace === "members") params.relationship = filter;
+    else if (["tasks", "checklist"].includes(workspace)) params.priority = enumValue(filter);
+    else if (workspace === "shopping") params.shoppingType = enumValue(filter);
+    else if (["vendors"].includes(workspace)) params.category = enumValue(filter);
+    else params.category = filter;
+  }
+  return params;
+}
+
+export async function fetchWorkspaceData(workspace, familyId, signal, {
+  page = 1,
+  limit = 10,
+  search = "",
+  filter,
+  eventFilter = "",
+  familyMemberFilter = "",
+  inactive = false,
+  reminderView = "Upcoming",
+  sortBy = "createdAt",
+  sortOrder = "desc",
+} = {}) {
   const listEvents = eventWorkspaces.has(workspace) || workspace === "reminders";
-  const listMembers = memberWorkspaces.has(workspace);
+  const listMembers = memberWorkspaces.has(workspace) || workspace === "guests";
   const [eventResult, memberResult] = await Promise.all([
     listEvents ? apiRequest(queryUrl("/api/events", familyId), { signal }) : Promise.resolve([]),
     listMembers ? apiRequest(queryUrl("/api/family-members", familyId), { signal }) : Promise.resolve([]),
@@ -208,17 +257,20 @@ export async function fetchWorkspaceData(workspace, familyId, signal) {
   const endpoint = collectionByWorkspace[workspace];
   if (!endpoint) throw new Error(`No API resource is configured for ${workspace}.`);
 
-  let data;
-  if (workspace === "planning" || workspace === "checklist" || workspace === "schedule") {
-    const recordsByEvent = await Promise.all(events.map((event) => (
-      apiRequest(queryUrl(`/api/events/${idOf(event)}/${endpoint}`, familyId), { signal })
-    )));
-    data = recordsByEvent.flat();
-  } else {
-    data = await apiRequest(queryUrl(`/api/${endpoint}`, familyId), { signal });
-  }
+  const query = {
+    page,
+    limit,
+    search,
+    sortBy,
+    sortOrder,
+    ...(inactive ? { inactive: true } : {}),
+    ...workspaceFilters(workspace, { filter, eventFilter, reminderView }),
+    ...(workspace === "guests" && familyMemberFilter ? { familyMemberId: familyMemberFilter } : {}),
+  };
+  const result = await apiRequest(queryUrl(`/api/${endpoint}`, familyId, query), { signal, includeMeta: true });
   return {
-    records: data.map((record) => normalizeRecord(workspace, record, { events, members })),
+    records: result.data.map((record) => normalizeRecord(workspace, record, { events, members })),
+    meta: result.meta,
     events: events.map((event) => ({
       id: idOf(event), name: event.title, title: event.title, date: event.startDate,
       location: event.location, budget: event.budget,
@@ -239,9 +291,9 @@ export async function fetchEventRelatedRecords(familyId, eventId, signal) {
     apiRequest(`/api/vendors${queryWithFilter({ eventId })}`, { signal }),
     apiRequest(`/api/events/${eventId}/checklist${queryWithFilter({})}`, { signal }),
     apiRequest(`/api/events/${eventId}/schedule${queryWithFilter({})}`, { signal }),
-    apiRequest(`/api/tasks${queryWithFilter({ relatedEvent: eventId })}`, { signal }),
-    apiRequest(`/api/reminders${queryWithFilter({ relatedEvent: eventId })}`, { signal }),
-    apiRequest(`/api/shopping${queryWithFilter({ relatedEvent: eventId })}`, { signal }),
+    apiRequest(`/api/tasks${queryWithFilter({ eventId })}`, { signal }),
+    apiRequest(`/api/reminders${queryWithFilter({ eventId })}`, { signal }),
+    apiRequest(`/api/shopping${queryWithFilter({ eventId })}`, { signal }),
   ]);
   return { functions, guests, expenses, vendors, checklist, schedule, tasks, reminders, shopping };
 }
@@ -290,6 +342,7 @@ function toPayload(workspace, values) {
   }
   if (workspace === "planning") {
     return {
+      eventIds: eventIdsForValues(values),
       name: values.title,
       date: values.date,
       startTime: values.startTime || undefined,
@@ -312,7 +365,8 @@ function toPayload(workspace, values) {
   }
   if (workspace === "guests") {
     return {
-      eventId: values.eventId, name: values.title, group: values.category || undefined,
+      eventIds: eventIdsForValues(values), name: values.title, group: values.category || undefined,
+      familyMemberId: values.familyMemberId || null,
       phone: values.detail || undefined, numberOfAttendees: Number(values.amount || 1),
       email: values.email || undefined, notes: values.notes || undefined,
       rsvpStatus: enumValue(values.status, "PENDING"),
@@ -320,7 +374,7 @@ function toPayload(workspace, values) {
   }
   if (workspace === "budget") {
     return {
-      eventId: values.eventId, title: values.title, category: selectedCategory(values) || "Other",
+      eventIds: eventIdsForValues(values), title: values.title, category: selectedCategory(values) || "Other",
       amount: Number(values.amount), date: values.date,
       paymentStatus: enumValue(values.status, "PENDING"),
       paidBy: values.paidBy || undefined, notes: values.notes || undefined,
@@ -328,7 +382,7 @@ function toPayload(workspace, values) {
   }
   if (workspace === "vendors") {
     return {
-      eventId: values.eventId, name: values.title, category: selectedCategory(values, { enumValues: true }),
+      eventIds: eventIdsForValues(values), name: values.title, category: selectedCategory(values, { enumValues: true }),
       phone: values.detail || undefined, amount: Number(values.amount || 0),
       email: values.email || undefined, address: values.address || undefined,
       notes: values.notes || undefined, paymentStatus: enumValue(values.status, "PENDING"),
@@ -339,7 +393,7 @@ function toPayload(workspace, values) {
       title: values.title, description: values.description || undefined,
       dueDate: values.date || undefined, priority: enumValue(values.category, "MEDIUM"),
       assignedTo: values.assignedTo || undefined,
-      relatedEvent: values.relatedEvent || undefined,
+      eventIds: eventIdsForValues(values),
       status: enumValue(values.status, "TODO"),
     };
   }
@@ -349,7 +403,7 @@ function toPayload(workspace, values) {
       shoppingType: enumValue(values.shoppingType, "DAILY"),
       estimatedPrice: Number(values.amount || 0), quantity: values.quantity || "1",
       assignedTo: values.assignedTo || undefined,
-      relatedEvent: values.relatedEvent || undefined,
+      eventIds: eventIdsForValues(values),
       actualPrice: values.actualPrice === "" ? undefined : Number(values.actualPrice),
       notes: values.notes || undefined, status: enumValue(values.status, "PENDING"),
     };
@@ -357,13 +411,14 @@ function toPayload(workspace, values) {
   if (workspace === "reminders") {
     return {
       title: values.title, description: values.description || undefined, date: values.date,
-      time: values.time, relatedEvent: values.relatedEvent || undefined,
+      time: values.time, eventIds: eventIdsForValues(values),
       assignedTo: values.assignedTo || undefined,
       status: enumValue(values.status, "UPCOMING"),
     };
   }
   if (workspace === "checklist") {
     return {
+      eventIds: eventIdsForValues(values),
       title: values.title, dueDate: values.date || undefined,
       priority: enumValue(values.category, "MEDIUM"),
       assignedTo: values.assignedTo || undefined,
@@ -372,6 +427,7 @@ function toPayload(workspace, values) {
     };
   }
   return {
+    eventIds: eventIdsForValues(values),
     title: values.title, time: values.time,
     description: values.description || values.category || undefined,
     responsiblePerson: values.detail || undefined,
@@ -380,7 +436,7 @@ function toPayload(workspace, values) {
 
 function recordPath(workspace, familyId, record, events) {
   const endpoint = collectionByWorkspace[workspace];
-  const eventId = record.eventId || (workspace === "checklist" || workspace === "schedule" ? events[0]?.id : null);
+  const eventId = record.eventIds?.[0] || record.eventId || (workspace === "checklist" || workspace === "schedule" ? events[0]?.id : null);
   const path = eventId && ["planning", "checklist", "schedule"].includes(workspace)
     ? `/api/events/${eventId}/${endpoint}/${record.id}`
     : `/api/${endpoint}/${record.id}`;
@@ -389,7 +445,7 @@ function recordPath(workspace, familyId, record, events) {
 
 export async function createWorkspaceRecord(workspace, familyId, values, relations = {}) {
   const endpoint = collectionByWorkspace[workspace];
-  const eventId = values.eventId;
+  const eventId = eventIdsForValues(values)[0];
   const path = ["planning", "checklist", "schedule"].includes(workspace)
     ? `/api/events/${eventId}/${endpoint}?familyId=${encodeURIComponent(familyId)}`
     : `/api/${endpoint}?familyId=${encodeURIComponent(familyId)}`;
@@ -450,8 +506,8 @@ export function workspaceRecordFormValues(workspace, record) {
     amount: String(raw.amount ?? raw.numberOfAttendees ?? raw.estimatedPrice ?? ""),
     actualPrice: String(raw.actualPrice ?? ""),
     budget: String(raw.budget ?? ""),
-    eventId: raw.eventId ? idOf(raw.eventId) : "",
-    relatedEvent: raw.relatedEvent ? idOf(raw.relatedEvent) : "",
+    eventIds: eventIdsOf(raw),
+    familyMemberId: raw.familyMemberId ? idOf(raw.familyMemberId) : "",
     shoppingType: labelFromEnum(raw.shoppingType || "DAILY"),
     assignedTo: raw.assignedTo ? idOf(raw.assignedTo) : "",
     quantity: raw.quantity || "",
@@ -485,6 +541,10 @@ export async function editWorkspaceRecord(workspace, familyId, record, values, e
 
 export async function deleteWorkspaceRecord(workspace, familyId, record) {
   return apiRequest(recordPath(workspace, familyId, record), { method: "DELETE" });
+}
+
+export async function restoreWorkspaceRecord(workspace, familyId, record) {
+  return apiRequest(recordPath(workspace, familyId, record), { method: "POST" });
 }
 
 export async function updateWorkspaceRecord(workspace, familyId, record, events, members) {

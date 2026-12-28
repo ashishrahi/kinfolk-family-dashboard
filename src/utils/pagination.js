@@ -61,5 +61,13 @@ export function paginationOptions({ page, limit, sortBy, sortOrder }) {
 }
 
 export function paginationMeta({ page, limit, total }) {
-  return { page, limit, total, totalPages: Math.ceil(total / limit) };
+  const totalPages = Math.ceil(total / limit);
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasNextPage: page < totalPages,
+    hasPrevPage: page > 1 && totalPages > 0,
+  };
 }

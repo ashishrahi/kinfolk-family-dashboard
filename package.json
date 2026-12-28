@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint src",
     "test": "vitest run",
-    "db:indexes": "tsx --tsconfig jsconfig.json src/scripts/create-indexes.js"
+    "db:indexes": "tsx --tsconfig jsconfig.json src/scripts/create-indexes.js",
+    "db:migrate-event-associations": "tsx --tsconfig jsconfig.json src/scripts/migrate-event-associations.js"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

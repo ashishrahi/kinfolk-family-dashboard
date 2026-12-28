@@ -1,4 +1,4 @@
 import { itemRoutes } from "@/modules/resources/resource.routes";
 
 export const runtime = "nodejs";
-export const { GET, PATCH, DELETE } = itemRoutes("familyMembers");
+export const { GET, PATCH, POST, DELETE } = itemRoutes("familyMembers");

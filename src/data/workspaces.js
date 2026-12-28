@@ -33,7 +33,7 @@ export const workspaceConfig = {
     action: "Add function", placeholder: "Search event functions...", noun: "function",
     filters: ["All activities"],
     fields: [
-      { name: "eventId", label: "Event", type: "select", required: true },
+      { name: "eventIds", label: "Family events", type: "multi-select", required: true },
       { name: "title", label: "Function name", placeholder: "e.g. Welcome dinner", required: true },
       { name: "date", label: "Date", type: "date", required: true },
       { name: "startTime", label: "Start time", type: "time" },
@@ -48,7 +48,8 @@ export const workspaceConfig = {
     filters: ["All RSVP statuses", "Confirmed", "Pending", "Declined"],
     fields: [
       { name: "title", label: "Guest name", placeholder: "Name or household", required: true },
-      { name: "eventId", label: "Event", type: "select", required: true },
+      { name: "eventIds", label: "Family events", type: "multi-select", required: true },
+      { name: "familyMemberId", label: "Family member", type: "select" },
       { name: "category", label: "Family or group", placeholder: "e.g. Sharma family" },
       { name: "detail", label: "Phone number", placeholder: "+1 (555) 000-0000" },
       { name: "email", label: "Email address", type: "email" },
@@ -63,7 +64,7 @@ export const workspaceConfig = {
     filters: ["All categories", "Venue", "Catering", "Decoration", "Photography", "Other"],
     fields: [
       { name: "title", label: "Expense name", placeholder: "e.g. Venue deposit", required: true },
-      { name: "eventId", label: "Event", type: "select", required: true },
+      { name: "eventIds", label: "Family events", type: "multi-select", required: true },
       { name: "category", label: "Category", type: "select", required: true, otherLabel: "Specify category", otherMaxLength: 60, options: ["Venue", "Catering", "Decoration", "Photography", "Makeup", "Music", "Transport", "Other"] },
       { name: "amount", label: "Amount (₹)", type: "number", placeholder: "0.00", required: true },
       { name: "date", label: "Date", type: "date", required: true },
@@ -78,7 +79,7 @@ export const workspaceConfig = {
     filters: ["All categories", "Catering", "Decoration", "Photography", "Venue", "Makeup", "Music", "Transport"],
     fields: [
       { name: "title", label: "Vendor name", placeholder: "Business or contact", required: true },
-      { name: "eventId", label: "Event", type: "select", required: true },
+      { name: "eventIds", label: "Family events", type: "multi-select", required: true },
       { name: "category", label: "Category", type: "select", required: true, otherLabel: "Specify category", otherMaxLength: 60, options: ["Catering", "Decoration", "Photography", "Venue", "Makeup", "Music", "Transport", "Other"] },
       { name: "detail", label: "Contact number", placeholder: "+1 (555) 000-0000" },
       { name: "email", label: "Email address", type: "email" },
@@ -94,7 +95,7 @@ export const workspaceConfig = {
     filters: ["All priorities", "High priority", "Medium priority", "Low priority"],
     fields: [
       { name: "title", label: "Checklist item", placeholder: "What needs to get done?", required: true },
-      { name: "eventId", label: "Event", type: "select", required: true },
+      { name: "eventIds", label: "Family events", type: "multi-select", required: true },
       { name: "category", label: "Priority", type: "select", options: ["High priority", "Medium priority", "Low priority"] },
       { name: "description", label: "Description", placeholder: "Add a few helpful details", type: "textarea" },
       { name: "date", label: "Due date", type: "date", required: true },
@@ -108,7 +109,7 @@ export const workspaceConfig = {
     filters: ["All activities"],
     fields: [
       { name: "title", label: "Activity", placeholder: "e.g. Welcome drinks", required: true },
-      { name: "eventId", label: "Event", type: "select", required: true },
+      { name: "eventIds", label: "Family events", type: "multi-select", required: true },
       { name: "category", label: "Description", placeholder: "A few details about this moment" },
       { name: "time", label: "Time", type: "time", required: true },
       { name: "detail", label: "Responsible person", placeholder: "Family member or vendor" },
@@ -123,7 +124,7 @@ export const workspaceConfig = {
       { name: "category", label: "Priority", type: "select", options: ["High priority", "Medium priority", "Low priority"] },
       { name: "date", label: "Due date", type: "date" },
       { name: "assignedTo", label: "Assigned family member", type: "select" },
-      { name: "relatedEvent", label: "Related event", type: "select" },
+      { name: "eventIds", label: "Related events", type: "multi-select" },
       { name: "status", label: "Status", type: "select", options: ["TODO", "IN_PROGRESS", "COMPLETED"] },
       { name: "description", label: "Notes", placeholder: "Add a few helpful details", type: "textarea" },
     ],
@@ -139,7 +140,7 @@ export const workspaceConfig = {
       { name: "amount", label: "Estimated price (₹)", type: "number", placeholder: "0.00" },
       { name: "actualPrice", label: "Actual price (₹)", type: "number", placeholder: "0.00" },
       { name: "quantity", label: "Quantity", placeholder: "e.g. 2 packs" },
-      { name: "relatedEvent", label: "Event", type: "select" },
+      { name: "eventIds", label: "Family events", type: "multi-select" },
       { name: "assignedTo", label: "Assigned family member", type: "select" },
       { name: "status", label: "Status", type: "select", options: ["PENDING", "PURCHASED"] },
       { name: "notes", label: "Notes", type: "textarea" },
@@ -152,7 +153,7 @@ export const workspaceConfig = {
     fields: [
       { name: "title", label: "Reminder", placeholder: "What should we remember?", required: true },
       { name: "description", label: "Description", placeholder: "Add a little more context", type: "textarea" },
-      { name: "relatedEvent", label: "Related event", type: "select" },
+      { name: "eventIds", label: "Related events", type: "multi-select" },
       { name: "date", label: "Date", type: "date", required: true },
       { name: "time", label: "Time", type: "time", required: true },
       { name: "assignedTo", label: "Assigned family member", type: "select" },

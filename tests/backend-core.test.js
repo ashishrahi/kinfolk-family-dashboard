@@ -5,7 +5,14 @@ import Family from "@/models/Family";
 import FamilyMembership from "@/models/FamilyMembership";
 import Task from "@/models/Task";
 import Event from "@/models/Event";
+import Expense from "@/models/Expense";
 import Vendor from "@/models/Vendor";
+import EventFunction from "@/models/EventFunction";
+import Guest from "@/models/Guest";
+import FamilyMember from "@/models/FamilyMember";
+import EventScheduleItem from "@/models/EventScheduleItem";
+import Reminder from "@/models/Reminder";
+import EventChecklistItem from "@/models/EventChecklistItem";
 import ShoppingItem from "@/models/ShoppingItem";
 import * as authRepository from "@/modules/auth/auth.repository";
 import * as authService from "@/modules/auth/auth.service";
@@ -18,17 +25,19 @@ import * as resourceRepository from "@/modules/resources/resource.repository";
 import { getResourceDefinition } from "@/modules/resources/resource-definitions";
 import {
   create as createResource, createBudgetSummary, list as listResources, remove as removeResource,
-  update as updateResource,
+  restore as restoreResource, update as updateResource,
 } from "@/modules/resources/resource.service";
 import { paginationMeta, paginationOptions, parseObjectId } from "@/utils/pagination";
 import {
-  createWorkspaceRecord, deleteWorkspaceRecord, editWorkspaceRecord,
+  createWorkspaceRecord, deleteWorkspaceRecord, editWorkspaceRecord, restoreWorkspaceRecord,
   apiRequest, fetchEventRelatedRecords, fetchWorkspaceData, fetchWorkspaceRecord, workspaceRecordFormValues,
 } from "@/lib/family-api";
 import { workspaceConfig } from "@/data/workspaces";
 import { formatCurrency, sumCurrencyAmounts } from "@/lib/utils";
+import { eventAssociationMigrationUpdate } from "@/utils/event-association-migration";
 
 const validId = "64a000000000000000000001";
+const secondValidId = "64a000000000000000000002";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -155,7 +164,7 @@ describe("resource validation", () => {
 
   it("accepts currency amounts only to two decimal places", () => {
     const expense = {
-      eventId: validId,
+      eventIds: [validId],
       title: "Venue deposit",
       category: "Venue",
       date: "2026-12-12",
@@ -171,6 +180,91 @@ describe("resource validation", () => {
       name: "Flowers",
       actualPrice: 125.251,
     }).success).toBe(false);
+  });
+
+  it("defaults all soft-deletable models to active and treats legacy documents as active", async () => {
+    const models = [
+      FamilyMember, Event, Guest, Expense, Vendor, Task, ShoppingItem, Reminder,
+      EventFunction, EventChecklistItem, EventScheduleItem, FamilyMembership,
+    ];
+    expect(models.map((Model) => new Model().isActive)).toEqual(models.map(() => true));
+
+    const chain = {
+      sort: vi.fn(() => chain),
+      skip: vi.fn(() => chain),
+      limit: vi.fn(() => chain),
+      lean: vi.fn(async () => []),
+    };
+    const findSpy = vi.spyOn(Task, "find").mockReturnValue(chain);
+    const countSpy = vi.spyOn(Task, "countDocuments").mockResolvedValue(0);
+    await resourceRepository.listDocuments(getResourceDefinition("tasks"), validId, {
+      page: 1, limit: 10, sortBy: "createdAt", sortOrder: "desc",
+    });
+    expect(findSpy.mock.calls[0][0].isActive).toEqual({ $ne: false });
+    expect(countSpy).toHaveBeenCalledWith(findSpy.mock.calls[0][0]);
+  });
+
+  it("lists inactive records only when explicitly requested and includes that scope in counts", async () => {
+    const chain = {
+      sort: vi.fn(() => chain),
+      skip: vi.fn(() => chain),
+      limit: vi.fn(() => chain),
+      lean: vi.fn(async () => []),
+    };
+    const findSpy = vi.spyOn(Task, "find").mockReturnValue(chain);
+    const countSpy = vi.spyOn(Task, "countDocuments").mockResolvedValue(3);
+    const query = resourceListQuerySchema.parse({
+      familyId: validId, inactive: "true", page: "1", limit: "10",
+    });
+    await resourceRepository.listDocuments(getResourceDefinition("tasks"), validId, query);
+    expect(findSpy.mock.calls[0][0].isActive).toBe(false);
+    expect(countSpy).toHaveBeenCalledWith(findSpy.mock.calls[0][0]);
+    expect(resourceListQuerySchema.parse({ familyId: validId }).inactive).toBe(false);
+  });
+
+  it("deactivates with an update so the MongoDB document is retained", async () => {
+    const document = { _id: new mongoose.Types.ObjectId(validId), familyId: new mongoose.Types.ObjectId(validId), isActive: false };
+    const query = { lean: vi.fn().mockResolvedValue(document) };
+    const updateSpy = vi.spyOn(Event, "findOneAndUpdate").mockReturnValue(query);
+    const deleteSpy = vi.spyOn(Event, "findOneAndDelete");
+    const result = await resourceRepository.deactivateDocument(getResourceDefinition("events"), validId, validId, secondValidId);
+
+    expect(result).toBe(document);
+    expect(updateSpy).toHaveBeenCalledWith(
+      { _id: validId, familyId: validId, isActive: { $ne: false } },
+      { $set: { isActive: false, deactivatedAt: expect.any(Date), deactivatedBy: secondValidId } },
+      { new: true, runValidators: true, strictQuery: false },
+    );
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns an already inactive record for repeated deactivation requests", async () => {
+    const inactiveDocument = { _id: validId, familyId: validId, isActive: false };
+    const updateQuery = { lean: vi.fn().mockResolvedValue(null) };
+    const findQuery = {
+      setOptions: vi.fn(() => findQuery),
+      lean: vi.fn().mockResolvedValue(inactiveDocument),
+    };
+    vi.spyOn(Event, "findOneAndUpdate").mockReturnValue(updateQuery);
+    const findSpy = vi.spyOn(Event, "findOne").mockReturnValue(findQuery);
+
+    await expect(resourceRepository.deactivateDocument(getResourceDefinition("events"), validId, validId, secondValidId))
+      .resolves.toBe(inactiveDocument);
+    expect(findSpy).toHaveBeenCalledWith({ _id: validId, familyId: validId, isActive: false });
+  });
+
+  it("restores records by clearing their deactivation audit fields", async () => {
+    const document = { _id: validId, isActive: true, deactivatedAt: null, deactivatedBy: null };
+    const query = { lean: vi.fn().mockResolvedValue(document) };
+    const restoreSpy = vi.spyOn(Event, "findOneAndUpdate").mockReturnValue(query);
+
+    await expect(resourceRepository.restoreDocument(getResourceDefinition("events"), validId, validId))
+      .resolves.toBe(document);
+    expect(restoreSpy).toHaveBeenCalledWith(
+      { _id: validId, familyId: validId },
+      { $set: { isActive: true, deactivatedAt: null, deactivatedBy: null } },
+      { new: true, runValidators: true, strictQuery: false },
+    );
   });
 
   it("validates the supported shopping types and requires an event for event shopping", async () => {
@@ -200,7 +294,7 @@ describe("resource validation", () => {
       startDate: "2026-12-12",
     };
     const vendor = {
-      eventId: validId,
+      eventIds: [validId],
       name: "Local artist",
       category: "  Live folk music  ",
     };
@@ -224,8 +318,44 @@ describe("resource validation", () => {
     expect(savedVendor.category).toBe("Live folk music");
   });
 
+  it("normalizes legacy event IDs and validates multi-event associations across resources", () => {
+    expect(resourceSchemas.guests.create.parse({ eventId: validId, name: "Riya" }).eventIds).toEqual([validId]);
+    expect(resourceSchemas.vendors.create.parse({ eventIds: [validId, secondValidId], name: "Caterer", category: "Food" }).eventIds).toEqual([validId, secondValidId]);
+    expect(resourceSchemas.tasks.create.parse({ title: "Call venue", eventIds: [validId] }).eventIds).toEqual([validId]);
+    expect(resourceSchemas.reminders.create.parse({
+      title: "Confirm date", date: "2026-12-12", time: "09:00", relatedEvent: validId,
+    }).eventIds).toEqual([validId]);
+    expect(resourceSchemas.expenses.create.safeParse({
+      eventIds: [], title: "Deposit", category: "Venue", amount: 10, date: "2026-12-12",
+    }).success).toBe(false);
+    expect(resourceSchemas.events.create.parse({
+      title: "Wedding", eventType: "MARRIAGE", startDate: "2026-12-12",
+    }).eventType).toBe("MARRIAGE");
+    expect(resourceSchemas.functions.create.safeParse({
+      eventIds: [validId, secondValidId], name: "Welcome dinner", date: "2026-12-12",
+    }).success).toBe(true);
+    expect(resourceSchemas.checklist.create.safeParse({
+      eventIds: [validId, secondValidId], title: "Confirm catering",
+    }).success).toBe(true);
+    expect(resourceSchemas.schedule.create.safeParse({
+      eventIds: [validId, secondValidId], title: "Ceremony", time: "10:00",
+    }).success).toBe(true);
+  });
+
+  it("builds an idempotent legacy association migration update", () => {
+    expect(eventAssociationMigrationUpdate({
+      eventIds: [secondValidId],
+      eventId: validId,
+    }, "eventId")).toEqual({
+      eventIds: [secondValidId, validId],
+      unset: { eventId: "" },
+    });
+    expect(eventAssociationMigrationUpdate({}, "relatedEvent")).toBeNull();
+  });
+
   it("validates pagination, filter query fields, and object identifiers", () => {
     expect(resourceListQuerySchema.safeParse({ familyId: validId, page: "2", limit: "25" }).success).toBe(true);
+    expect(resourceListQuerySchema.safeParse({ familyId: validId, familyMemberId: "unassigned" }).success).toBe(true);
     expect(resourceListQuerySchema.safeParse({ familyId: validId, limit: "101" }).success).toBe(false);
     expect(resourceListQuerySchema.safeParse({ familyId: validId, unsafe: "1" }).success).toBe(false);
     expect(parseObjectId(validId, "familyId")).toBe(validId);
@@ -236,7 +366,150 @@ describe("resource validation", () => {
     expect(paginationOptions({ page: 3, limit: 10, sortBy: "createdAt", sortOrder: "asc" }))
       .toEqual({ skip: 20, limit: 10, sort: { createdAt: 1, _id: 1 } });
     expect(paginationMeta({ page: 2, limit: 10, total: 21 }))
-      .toEqual({ page: 2, limit: 10, total: 21, totalPages: 3 });
+      .toEqual({
+        page: 2, limit: 10, total: 21, totalPages: 3, hasNextPage: true, hasPrevPage: true,
+      });
+    expect(paginationMeta({ page: 1, limit: 10, total: 0 }))
+      .toEqual({
+        page: 1, limit: 10, total: 0, totalPages: 0, hasNextPage: false, hasPrevPage: false,
+      });
+    expect(paginationMeta({ page: 3, limit: 10, total: 21 }).hasNextPage).toBe(false);
+    expect(paginationMeta({ page: 3, limit: 10, total: 21 }).hasPrevPage).toBe(true);
+  });
+
+  it("accepts optional and clearable guest family member associations", async () => {
+    const guest = {
+      eventIds: [validId],
+      familyMemberId: secondValidId,
+      name: "Riya",
+    };
+    expect(resourceSchemas.guests.create.parse(guest).familyMemberId).toBe(secondValidId);
+    expect(resourceSchemas.guests.update.parse({ familyMemberId: null }).familyMemberId).toBeNull();
+    expect(resourceSchemas.guests.create.parse({ eventIds: [validId], name: "Legacy guest" }).familyMemberId).toBeUndefined();
+    await expect(new Guest({ familyId: validId, eventIds: [validId], name: "Riya", familyMemberId: secondValidId }).validate())
+      .resolves.toBeUndefined();
+    await expect(new Guest({ familyId: validId, eventIds: [validId], name: "Legacy guest" }).validate())
+      .resolves.toBeUndefined();
+  });
+});
+
+describe("guest family member associations", () => {
+  function authorizeFamily() {
+    vi.spyOn(FamilyMembership, "findOne").mockReturnValue({
+      lean: async () => ({ userId: validId, familyId: validId, role: "MEMBER" }),
+    });
+    vi.spyOn(Family, "findById").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: validId, name: "Sharmas" }) }),
+    });
+  }
+
+  it("persists family member assignment on create and reassignment on edit", async () => {
+    authorizeFamily();
+    vi.spyOn(Event, "findOne").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: validId }) }),
+    });
+    vi.spyOn(FamilyMember, "findOne").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: secondValidId }) }),
+    });
+    const insertSpy = vi.spyOn(resourceRepository, "insertDocument").mockResolvedValue({});
+    const findSpy = vi.spyOn(resourceRepository, "findDocument").mockResolvedValue({
+      _id: validId, familyId: validId, eventIds: [validId], familyMemberId: secondValidId,
+    });
+    const updateSpy = vi.spyOn(resourceRepository, "updateDocument").mockResolvedValue({});
+
+    await createResource("guests", validId, validId, {
+      eventIds: [validId], familyMemberId: secondValidId, name: "Riya",
+    });
+    expect(insertSpy.mock.calls[0][1]).toMatchObject({ familyId: validId, familyMemberId: secondValidId });
+
+    await updateResource("guests", validId, validId, validId, { familyMemberId: validId });
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ model: Guest }), validId, validId, { familyMemberId: validId }, undefined,
+    );
+  });
+
+  it("rejects a guest family member from another family", async () => {
+    authorizeFamily();
+    vi.spyOn(Event, "findOne").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: validId }) }),
+    });
+    vi.spyOn(FamilyMember, "findOne").mockReturnValue({
+      select: () => ({ lean: async () => null }),
+    });
+    const insertSpy = vi.spyOn(resourceRepository, "insertDocument");
+    await expect(createResource("guests", validId, validId, {
+      eventIds: [validId], familyMemberId: secondValidId, name: "Riya",
+    })).rejects.toMatchObject({ status: 400, code: "INVALID_FAMILY_MEMBER" });
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+
+  it("filters assigned and unassigned guests with matching filtered totals and pagination", async () => {
+    const chain = {
+      populate: vi.fn(() => chain),
+      sort: vi.fn(() => chain),
+      skip: vi.fn(() => chain),
+      limit: vi.fn(() => chain),
+      lean: vi.fn(async () => [{ _id: validId, familyMemberId: { _id: secondValidId, name: "Mira" } }]),
+    };
+    const findSpy = vi.spyOn(Guest, "find").mockReturnValue(chain);
+    const countSpy = vi.spyOn(Guest, "countDocuments").mockResolvedValue(11);
+    const query = {
+      page: 2, limit: 10, sortBy: "createdAt", sortOrder: "desc", familyMemberId: secondValidId,
+    };
+    const assigned = await resourceRepository.listDocuments(getResourceDefinition("guests"), validId, query);
+    const assignedFilter = findSpy.mock.calls[0][0];
+    expect(assignedFilter).toMatchObject({ familyId: validId, familyMemberId: secondValidId });
+    expect(countSpy).toHaveBeenCalledWith(assignedFilter);
+    expect(paginationMeta({ page: query.page, limit: query.limit, total: assigned.total }))
+      .toMatchObject({ total: 11, totalPages: 2, hasPrevPage: true });
+    expect(assigned.data[0].familyMemberId.name).toBe("Mira");
+    expect(chain.populate).toHaveBeenCalledWith({
+      path: "familyMemberId", select: "name", match: { familyId: validId },
+    });
+
+    findSpy.mockClear();
+    countSpy.mockResolvedValue(2);
+    const unassigned = await resourceRepository.listDocuments(getResourceDefinition("guests"), validId, {
+      ...query, page: 1, familyMemberId: "unassigned",
+    });
+    expect(findSpy.mock.calls[0][0]).toMatchObject({ familyId: validId, familyMemberId: null });
+    expect(countSpy).toHaveBeenCalledWith(findSpy.mock.calls[0][0]);
+    expect(unassigned.total).toBe(2);
+  });
+
+  it("combines family member-name search with event filtering and keeps legacy guests in the unfiltered list", async () => {
+    const memberChain = {
+      select: vi.fn(() => memberChain),
+      lean: vi.fn(async () => [{ _id: secondValidId }]),
+    };
+    vi.spyOn(FamilyMember, "find").mockReturnValue(memberChain);
+    const guestChain = {
+      populate: vi.fn(() => guestChain),
+      sort: vi.fn(() => guestChain),
+      skip: vi.fn(() => guestChain),
+      limit: vi.fn(() => guestChain),
+      lean: vi.fn(async () => [{ _id: validId, name: "Legacy guest" }]),
+    };
+    const findSpy = vi.spyOn(Guest, "find").mockReturnValue(guestChain);
+    vi.spyOn(Guest, "countDocuments").mockResolvedValue(1);
+    const definition = getResourceDefinition("guests");
+
+    await resourceRepository.listDocuments(definition, validId, {
+      page: 1, limit: 10, sortBy: "createdAt", sortOrder: "desc",
+      search: "Mira", eventId: secondValidId, rsvpStatus: "CONFIRMED",
+    });
+    const filter = findSpy.mock.calls[0][0];
+    expect(filter).toMatchObject({ familyId: validId, rsvpStatus: "CONFIRMED" });
+    expect(filter.$and).toEqual(expect.arrayContaining([
+      { $or: [{ eventIds: secondValidId }, { $and: [{ eventId: secondValidId }, { eventIds: { $exists: false } }] }] },
+      { $or: expect.arrayContaining([{ familyMemberId: { $in: [secondValidId] } }]) },
+    ]));
+
+    findSpy.mockClear();
+    await resourceRepository.listDocuments(definition, validId, {
+      page: 1, limit: 10, sortBy: "createdAt", sortOrder: "desc",
+    });
+    expect(findSpy.mock.calls[0][0]).toEqual({ familyId: validId, isActive: { $ne: false } });
   });
 });
 
@@ -291,6 +564,29 @@ describe("family isolation and auth errors", () => {
     expect(updateSpy).toHaveBeenCalledWith(expect.objectContaining({ model: expect.any(Function) }), validId, validId, { name: "Oat milk" }, undefined);
   });
 
+  it("validates every selected event against the active family before saving", async () => {
+    vi.spyOn(FamilyMembership, "findOne").mockReturnValue({
+      lean: async () => ({ userId: validId, familyId: validId, role: "MEMBER" }),
+    });
+    vi.spyOn(Family, "findById").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: validId, name: "Sharmas" }) }),
+    });
+    const eventSpy = vi.spyOn(Event, "findOne").mockImplementation(() => ({
+      select: () => ({ lean: async () => ({ _id: validId }) }),
+    }));
+    const insertSpy = vi.spyOn(resourceRepository, "insertDocument").mockResolvedValue({
+      _id: "created", familyId: validId, title: "Call venues",
+    });
+
+    await createResource("tasks", validId, validId, {
+      title: "Call venues",
+      eventIds: [validId, secondValidId],
+    });
+
+    expect(eventSpy).toHaveBeenCalledTimes(2);
+    expect(insertSpy.mock.calls[0][1].eventIds).toEqual([validId, secondValidId]);
+  });
+
   it("requires a related event when shopping is switched to event type", async () => {
     vi.spyOn(FamilyMembership, "findOne").mockReturnValue({
       lean: async () => ({ userId: validId, familyId: validId, role: "MEMBER" }),
@@ -323,7 +619,7 @@ describe("family isolation and auth errors", () => {
       .resolves.toMatchObject({ shoppingType: "DAILY" });
   });
 
-  it("prevents deleting a family profile with assigned records", async () => {
+  it("preserves a guest's reference to a deactivated family profile during edits", async () => {
     vi.spyOn(FamilyMembership, "findOne").mockReturnValue({
       lean: async () => ({ userId: validId, familyId: validId, role: "MEMBER" }),
     });
@@ -333,15 +629,72 @@ describe("family isolation and auth errors", () => {
     vi.spyOn(resourceRepository, "findDocument").mockResolvedValue({
       _id: validId,
       familyId: validId,
-      name: "Riya Sharma",
+      eventIds: [secondValidId],
+      familyMemberId: { _id: secondValidId, name: "Mira" },
     });
-    const assignmentSpy = vi.spyOn(Task, "exists").mockResolvedValue({ _id: validId });
-    const deleteSpy = vi.spyOn(resourceRepository, "deleteDocument");
+    vi.spyOn(resourceRepository, "isInactiveFamilyMember").mockResolvedValue(true);
+    const updateSpy = vi.spyOn(resourceRepository, "updateDocument").mockResolvedValue({
+      _id: validId, familyId: validId, eventIds: [secondValidId],
+    });
+
+    await updateResource("guests", validId, validId, validId, { familyMemberId: null });
+
+    expect(updateSpy.mock.calls[0][3]).toEqual({});
+    expect(updateSpy.mock.calls[0][3]).not.toHaveProperty("familyMemberId");
+  });
+
+  it("deactivates a family profile without checking or deleting its related records", async () => {
+    vi.spyOn(FamilyMembership, "findOne").mockReturnValue({
+      lean: async () => ({ userId: validId, familyId: validId, role: "MEMBER" }),
+    });
+    vi.spyOn(Family, "findById").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: validId, name: "Sharmas" }) }),
+    });
+    const guestReferenceSpy = vi.spyOn(Guest, "exists");
+    const deactivateSpy = vi.spyOn(resourceRepository, "deactivateDocument").mockResolvedValue({
+      _id: validId, familyId: validId, isActive: false, deactivatedBy: validId,
+    });
 
     await expect(removeResource("familyMembers", validId, validId, validId))
-      .rejects.toMatchObject({ status: 409, code: "FAMILY_MEMBER_HAS_ASSIGNMENTS" });
-    expect(assignmentSpy).toHaveBeenCalledWith({ familyId: validId, assignedTo: validId });
-    expect(deleteSpy).not.toHaveBeenCalled();
+      .resolves.toMatchObject({ isActive: false, deactivatedBy: validId });
+    expect(deactivateSpy).toHaveBeenCalledWith(getResourceDefinition("familyMembers"), validId, validId, validId, undefined);
+    expect(guestReferenceSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not allow another family user to deactivate a record", async () => {
+    vi.spyOn(FamilyMembership, "findOne").mockReturnValue({ lean: async () => null });
+    const deactivateSpy = vi.spyOn(resourceRepository, "deactivateDocument");
+
+    await expect(removeResource("events", validId, validId, validId))
+      .rejects.toMatchObject({ status: 403, code: "FAMILY_ACCESS_DENIED" });
+    expect(deactivateSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not allow another family user to restore a record", async () => {
+    vi.spyOn(FamilyMembership, "findOne").mockReturnValue({ lean: async () => null });
+    const restoreSpy = vi.spyOn(resourceRepository, "restoreDocument");
+
+    await expect(restoreResource("events", validId, validId, validId))
+      .rejects.toMatchObject({ status: 403, code: "FAMILY_ACCESS_DENIED" });
+    expect(restoreSpy).not.toHaveBeenCalled();
+  });
+
+  it("deactivates an event without inspecting or cascading into associated records", async () => {
+    vi.spyOn(FamilyMembership, "findOne").mockReturnValue({
+      lean: async () => ({ userId: validId, familyId: validId, role: "MEMBER" }),
+    });
+    vi.spyOn(Family, "findById").mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: validId, name: "Sharmas" }) }),
+    });
+    const relatedRecordSpy = vi.spyOn(Guest, "exists");
+    const deactivateSpy = vi.spyOn(resourceRepository, "deactivateDocument").mockResolvedValue({
+      _id: validId, familyId: validId, isActive: false,
+    });
+
+    await expect(removeResource("events", validId, validId, validId))
+      .resolves.toMatchObject({ isActive: false });
+    expect(deactivateSpy).toHaveBeenCalledOnce();
+    expect(relatedRecordSpy).not.toHaveBeenCalled();
   });
 
   it("applies safe search, family, filter, sort, and pagination conditions", async () => {
@@ -353,7 +706,7 @@ describe("family isolation and auth errors", () => {
       lean: vi.fn(async () => []),
     };
     const findSpy = vi.spyOn(Task, "find").mockReturnValue(chain);
-    vi.spyOn(Task, "countDocuments").mockResolvedValue(0);
+    const countSpy = vi.spyOn(Task, "countDocuments").mockResolvedValue(0);
     await resourceRepository.listDocuments(definition, validId, {
       page: 2,
       limit: 10,
@@ -365,6 +718,7 @@ describe("family isolation and auth errors", () => {
     });
     const filter = findSpy.mock.calls[0][0];
     expect(filter.familyId).toBe(validId);
+    expect(filter.isActive).toEqual({ $ne: false });
     expect(filter.status).toBe("TODO");
     expect(filter.priority).toBe("HIGH");
     expect(filter.$or[0].title.test("task a.*")).toBe(true);
@@ -372,6 +726,33 @@ describe("family isolation and auth errors", () => {
     expect(chain.skip).toHaveBeenCalledWith(10);
     expect(chain.limit).toHaveBeenCalledWith(10);
     expect(chain.sort).toHaveBeenCalledWith({ dueDate: 1, _id: 1 });
+    expect(countSpy).toHaveBeenCalledWith(filter);
+  });
+
+  it("filters event associations across canonical arrays and legacy scalar fields", async () => {
+    const definition = getResourceDefinition("tasks");
+    const chain = {
+      sort: vi.fn(() => chain),
+      skip: vi.fn(() => chain),
+      limit: vi.fn(() => chain),
+      lean: vi.fn(async () => []),
+    };
+    const findSpy = vi.spyOn(Task, "find").mockReturnValue(chain);
+    vi.spyOn(Task, "countDocuments").mockResolvedValue(0);
+
+    await resourceRepository.listDocuments(definition, validId, {
+      page: 1, limit: 20, sortBy: "createdAt", sortOrder: "desc", eventId: secondValidId,
+    });
+
+    expect(findSpy.mock.calls[0][0].$or).toEqual([
+      { eventIds: secondValidId },
+      {
+        $and: [
+          { relatedEvent: secondValidId },
+          { eventIds: { $exists: false } },
+        ],
+      },
+    ]);
   });
 
   it("rejects unauthenticated requests before requiring MongoDB configuration", async () => {
@@ -499,8 +880,66 @@ describe("budget aggregation presentation", () => {
       expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
         name: "Table flowers",
         shoppingType: "EVENT",
-        relatedEvent: validId,
+        eventIds: [validId],
       });
+    });
+
+    it("selects the persisted event when editing a guest", () => {
+      expect(workspaceRecordFormValues("guests", {
+        raw: { eventId: validId },
+      }).eventIds).toEqual([validId]);
+      expect(workspaceRecordFormValues("guests", {
+        raw: { eventIds: [], eventId: validId },
+      }).eventIds).toEqual([]);
+      expect(workspaceRecordFormValues("guests", {
+        raw: { familyMemberId: { _id: secondValidId, name: "Mira" } },
+      }).familyMemberId).toBe(secondValidId);
+    });
+
+    it("restores every event association in edit forms across event-linked workspaces", () => {
+      const workspaces = [
+        "planning", "guests", "budget", "vendors", "tasks",
+        "shopping", "reminders", "checklist", "schedule",
+      ];
+      for (const workspace of workspaces) {
+        expect(workspaceConfig[workspace].fields.find((field) => field.name === "eventIds"))
+          .toMatchObject({ type: "multi-select" });
+        expect(workspaceRecordFormValues(workspace, {
+          raw: { eventIds: [validId, secondValidId] },
+        }).eventIds).toEqual([validId, secondValidId]);
+      }
+    });
+
+    it("sends multi-event associations through create and edit for every linked workspace", async () => {
+      const eventIds = [validId, secondValidId];
+      const values = {
+        planning: { title: "Welcome dinner", date: "2026-12-12", eventIds },
+        guests: { title: "Riya", eventIds, familyMemberId: secondValidId },
+        budget: { title: "Venue deposit", category: "Venue", amount: "100", date: "2026-12-12", eventIds },
+        vendors: { title: "Caterer", category: "Catering", eventIds },
+        tasks: { title: "Confirm venue", eventIds },
+        shopping: { title: "Flowers", shoppingType: "Event", eventIds },
+        reminders: { title: "Confirm date", date: "2026-12-12", time: "09:00", eventIds },
+        checklist: { title: "Book catering", date: "2026-12-12", eventIds },
+        schedule: { title: "Ceremony", time: "09:00", eventIds },
+      };
+      const fetchMock = vi.fn(async (_path, options) => ({
+        ok: true,
+        json: async () => ({ success: true, data: { _id: validId, ...JSON.parse(options.body) } }),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      for (const [workspace, formValues] of Object.entries(values)) {
+        await createWorkspaceRecord(workspace, validId, formValues);
+        await editWorkspaceRecord(workspace, validId, { id: validId, eventIds }, formValues);
+      }
+
+      expect(fetchMock).toHaveBeenCalledTimes(Object.keys(values).length * 2);
+      for (const [, options] of fetchMock.mock.calls) {
+        expect(JSON.parse(options.body).eventIds).toEqual(eventIds);
+      }
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body).familyMemberId).toBe(secondValidId);
+      expect(JSON.parse(fetchMock.mock.calls[3][1].body).familyMemberId).toBe(secondValidId);
     });
 
     it("restores persisted custom values for editing and uses predefined values after switching", async () => {
@@ -561,7 +1000,7 @@ describe("budget aggregation presentation", () => {
           data: {
             _id: validId,
             familyId: validId,
-            eventId: validId,
+            eventIds: [validId],
             title: "Venue deposit",
             category: "Venue",
             amount: 125.5,
@@ -574,7 +1013,7 @@ describe("budget aggregation presentation", () => {
 
       const created = await createWorkspaceRecord("budget", validId, {
         title: "Venue deposit",
-        eventId: validId,
+        eventIds: [validId],
         category: "Venue",
         amount: "125.50",
         date: "2026-12-12",
@@ -583,7 +1022,7 @@ describe("budget aggregation presentation", () => {
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(fetchMock.mock.calls[0][0]).toBe(`/api/expenses?familyId=${validId}`);
       expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
-        eventId: validId,
+        eventIds: [validId],
         title: "Venue deposit",
         category: "Venue",
         amount: 125.5,
@@ -597,7 +1036,11 @@ describe("budget aggregation presentation", () => {
       const fetchMock = vi.fn()
         .mockResolvedValueOnce({
           ok: true,
-          json: async () => ({ success: true, data: [{ _id: validId, name: "Riya Sharma", relationship: "Daughter" }] }),
+          json: async () => ({
+            success: true,
+            data: [{ _id: validId, name: "Riya Sharma", relationship: "Daughter" }],
+            meta: { page: 1, limit: 10, total: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false },
+          }),
         })
         .mockResolvedValueOnce({
           ok: false,
@@ -608,7 +1051,20 @@ describe("budget aggregation presentation", () => {
 
       const result = await fetchWorkspaceData("members", validId);
       expect(result.records).toEqual([expect.objectContaining({ id: validId, title: "Riya Sharma", category: "Daughter" })]);
+      expect(result.meta).toMatchObject({ page: 1, limit: 10, total: 1, totalPages: 1 });
       await expect(fetchWorkspaceData("members", validId)).rejects.toThrow("Database service is unavailable");
+    });
+
+    it("requests only inactive resources when the inactive view is selected", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce({
+        ok: true, json: async () => ({ success: true, data: [], meta: { total: 0 } }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await fetchWorkspaceData("events", validId, undefined, { inactive: true });
+
+      const listUrl = new URL(fetchMock.mock.calls[0][0], "http://localhost");
+      expect(listUrl.searchParams.get("inactive")).toBe("true");
     });
 
     it("loads Event Planning functions through each event's family-scoped API", async () => {
@@ -635,7 +1091,7 @@ describe("budget aggregation presentation", () => {
 
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
         `/api/events?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc`,
-        `/api/events/${eventId}/functions?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc`,
+        `/api/functions?familyId=${validId}&limit=10&sortBy=createdAt&sortOrder=desc&page=1`,
       ]);
       expect(result.records[0]).toMatchObject({
         id: functionId,
@@ -643,6 +1099,58 @@ describe("budget aggregation presentation", () => {
         detail: "Wedding",
         time: "18:00 – 20:00",
       });
+    });
+
+    it("requests one server-paginated page with search, filter, event scope, and sorting", async () => {
+      const eventId = "64a000000000000000000002";
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ success: true, data: [{ _id: eventId, title: "Wedding" }] }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ success: true, data: [{ _id: secondValidId, name: "Mira" }] }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [{
+              _id: secondValidId, name: "Riya", eventIds: [eventId], rsvpStatus: "CONFIRMED",
+              familyMemberId: { _id: secondValidId, name: "Mira" },
+            }],
+            meta: { page: 2, limit: 20, total: 28, totalPages: 2, hasNextPage: false, hasPrevPage: true },
+          }),
+        });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await fetchWorkspaceData("guests", validId, undefined, {
+        page: 2,
+        limit: 20,
+        search: "Mira",
+        filter: "Confirmed",
+        eventFilter: eventId,
+        familyMemberFilter: secondValidId,
+        sortOrder: "asc",
+      });
+
+      const listUrl = new URL(fetchMock.mock.calls[2][0], "http://localhost");
+      expect(listUrl.pathname).toBe("/api/guests");
+      expect(Object.fromEntries(listUrl.searchParams)).toMatchObject({
+        familyId: validId,
+        page: "2",
+        limit: "20",
+        search: "Mira",
+        rsvpStatus: "CONFIRMED",
+        eventId,
+        familyMemberId: secondValidId,
+        sortBy: "createdAt",
+        sortOrder: "asc",
+      });
+      expect(result.meta).toMatchObject({ page: 2, total: 28, hasPrevPage: true });
+      expect(result.records).toHaveLength(1);
+      expect(result.records[0].familyMemberName).toBe("Mira");
     });
 
     it("loads event-linked records from the family-scoped resource APIs", async () => {
@@ -662,8 +1170,8 @@ describe("budget aggregation presentation", () => {
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining([
         `/api/events/${eventId}/functions?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc`,
         `/api/guests?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&eventId=${eventId}`,
-        `/api/tasks?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&relatedEvent=${eventId}`,
-        `/api/shopping?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&relatedEvent=${eventId}`,
+        `/api/tasks?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&eventId=${eventId}`,
+        `/api/shopping?familyId=${validId}&limit=100&sortBy=createdAt&sortOrder=desc&eventId=${eventId}`,
       ]));
     });
 
@@ -680,6 +1188,7 @@ describe("budget aggregation presentation", () => {
           ok: true,
           json: async () => ({ success: true, data: { _id: functionId, eventId, name: "Welcome dinner", date: "2026-12-12" } }),
         })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: null }) })
         .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: null }) });
       vi.stubGlobal("fetch", fetchMock);
 
@@ -689,8 +1198,10 @@ describe("budget aggregation presentation", () => {
         detail: "", description: "",
       });
       await deleteWorkspaceRecord("planning", validId, rawRecord);
+      await restoreWorkspaceRecord("planning", validId, rawRecord);
 
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        `/api/events/${eventId}/functions/${functionId}?familyId=${validId}`,
         `/api/events/${eventId}/functions/${functionId}?familyId=${validId}`,
         `/api/events/${eventId}/functions/${functionId}?familyId=${validId}`,
         `/api/events/${eventId}/functions/${functionId}?familyId=${validId}`,
@@ -700,6 +1211,7 @@ describe("budget aggregation presentation", () => {
         name: "Welcome dinner", date: "2026-12-12",
       });
       expect(fetchMock.mock.calls[2][1].method).toBe("DELETE");
+      expect(fetchMock.mock.calls[3][1].method).toBe("POST");
     });
 
     it("persists shopping actual prices through the PATCH API", async () => {

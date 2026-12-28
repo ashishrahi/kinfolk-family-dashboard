@@ -56,3 +56,10 @@ export async function removeMember(request, familyId, userId) {
   const result = await familiesService.removeMember(user.id, validateFamilyId(familyId), userId);
   return successResponse(result, "Family member removed successfully");
 }
+
+export async function restoreMember(request, familyId, userId) {
+  assertSameOrigin(request);
+  const user = await authenticate(request);
+  const result = await familiesService.restoreMember(user.id, validateFamilyId(familyId), userId);
+  return successResponse(result, "Family member restored successfully");
+}

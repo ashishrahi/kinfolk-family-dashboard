@@ -3,7 +3,7 @@ import FamilyMembership from "@/models/FamilyMembership";
 import User from "@/models/User";
 
 export function listFamiliesForUser(userId) {
-  return FamilyMembership.find({ userId })
+  return FamilyMembership.find({ userId, isActive: { $ne: false } })
     .select("familyId role")
     .populate({ path: "familyId", select: "name createdBy createdAt" })
     .sort({ createdAt: 1 })
@@ -35,7 +35,7 @@ export function createMembership(values, session) {
 }
 
 export function listFamilyMemberships(familyId) {
-  return FamilyMembership.find({ familyId })
+  return FamilyMembership.find({ familyId, isActive: { $ne: false } })
     .select("userId role createdAt")
     .populate({ path: "userId", select: "name email" })
     .sort({ createdAt: 1 })
@@ -46,6 +46,18 @@ export function findMembership(userId, familyId) {
   return FamilyMembership.findOne({ userId, familyId }).lean();
 }
 
-export function deleteMembership(userId, familyId) {
-  return FamilyMembership.findOneAndDelete({ userId, familyId }).lean();
+export function deleteMembership(userId, familyId, deactivatedBy) {
+  return FamilyMembership.findOneAndUpdate(
+    { userId, familyId, isActive: { $ne: false } },
+    { $set: { isActive: false, deactivatedAt: new Date(), deactivatedBy } },
+    { new: true, runValidators: true },
+  ).lean();
+}
+
+export function restoreMembership(userId, familyId) {
+  return FamilyMembership.findOneAndUpdate(
+    { userId, familyId },
+    { $set: { isActive: true, deactivatedAt: null, deactivatedBy: null } },
+    { new: true, runValidators: true },
+  ).lean();
 }

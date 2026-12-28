@@ -21,6 +21,13 @@ const optionalEmail = z.string().trim().email().max(254).transform((value) => va
 const optionalText = (max = 2000) => z.string().trim().max(max).optional();
 const requiredText = (max = 160) => z.string().trim().min(2).max(max);
 const optionalId = objectIdSchema.optional();
+const eventIdsSchema = z.array(objectIdSchema).max(100).refine(
+  (eventIds) => new Set(eventIds).size === eventIds.length,
+  "Event associations must be unique",
+);
+const requiredEventIds = eventIdsSchema.min(1);
+const optionalEventIds = eventIdsSchema.optional();
+const optionalFamilyMemberId = objectIdSchema.nullable().optional();
 const money = z.number().finite().min(0).max(100000000).refine(
   (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8,
   "Amount can have at most two decimal places",
@@ -29,6 +36,17 @@ const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
 function updateSchema(createSchema) {
   return createSchema.partial().strict().refine((value) => Object.keys(value).length > 0, "At least one field must be provided");
+}
+
+function legacyEventAssociation(schema) {
+  return z.preprocess((input) => {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+    const { eventId, relatedEvent, ...values } = input;
+    if (values.eventIds === undefined && (eventId || relatedEvent)) {
+      values.eventIds = [eventId || relatedEvent];
+    }
+    return values;
+  }, schema);
 }
 
 const familyMemberCreate = z.object({
@@ -65,7 +83,8 @@ const eventUpdate = updateSchema(eventBase).refine((event) => (
 });
 
 const guestCreate = z.object({
-  eventId: objectIdSchema,
+  eventIds: requiredEventIds,
+  familyMemberId: optionalFamilyMemberId,
   name: requiredText(120),
   phone: optionalText(40),
   email: optionalEmail,
@@ -76,7 +95,7 @@ const guestCreate = z.object({
 }).strict();
 
 const expenseCreate = z.object({
-  eventId: objectIdSchema,
+  eventIds: requiredEventIds,
   title: requiredText(160),
   category: z.string().trim().min(2).max(60),
   amount: money,
@@ -87,7 +106,7 @@ const expenseCreate = z.object({
 }).strict();
 
 const vendorCreate = z.object({
-  eventId: objectIdSchema,
+  eventIds: requiredEventIds,
   name: requiredText(160),
   category: requiredText(60),
   phone: optionalText(40),
@@ -105,7 +124,7 @@ const taskCreate = z.object({
   dueDate: dateSchema.optional(),
   priority: z.enum(TASK_PRIORITIES).default("MEDIUM"),
   status: z.enum(TASK_STATUSES).default("TODO"),
-  relatedEvent: optionalId,
+  eventIds: optionalEventIds,
 }).strict();
 
 const shoppingBase = z.object({
@@ -116,12 +135,12 @@ const shoppingBase = z.object({
   estimatedPrice: money.default(0),
   actualPrice: money.optional(),
   assignedTo: optionalId,
-  relatedEvent: optionalId,
+  eventIds: optionalEventIds,
   status: z.enum(SHOPPING_STATUSES).default("PENDING"),
   notes: optionalText(),
 }).strict();
-const shoppingCreate = shoppingBase.refine((item) => item.shoppingType !== "EVENT" || item.relatedEvent, {
-  path: ["relatedEvent"],
+const shoppingCreate = shoppingBase.refine((item) => item.shoppingType !== "EVENT" || item.eventIds?.length, {
+  path: ["eventIds"],
   message: "An event is required for event shopping",
 });
 const shoppingUpdate = updateSchema(shoppingBase);
@@ -131,12 +150,13 @@ const reminderCreate = z.object({
   description: optionalText(4000),
   date: dateSchema,
   time: timeSchema,
-  relatedEvent: optionalId,
+  eventIds: optionalEventIds,
   assignedTo: optionalId,
   status: z.enum(REMINDER_STATUSES).default("UPCOMING"),
 }).strict();
 
 const functionCreate = z.object({
+  eventIds: optionalEventIds,
   name: requiredText(120),
   date: dateSchema,
   startTime: timeSchema.optional(),
@@ -146,6 +166,7 @@ const functionCreate = z.object({
 }).strict();
 
 const checklistCreate = z.object({
+  eventIds: optionalEventIds,
   title: requiredText(160),
   description: optionalText(3000),
   dueDate: dateSchema.optional(),
@@ -155,6 +176,7 @@ const checklistCreate = z.object({
 }).strict();
 
 const scheduleCreate = z.object({
+  eventIds: optionalEventIds,
   title: requiredText(160),
   time: timeSchema,
   description: optionalText(3000),
@@ -164,12 +186,12 @@ const scheduleCreate = z.object({
 export const resourceSchemas = {
   familyMembers: { create: familyMemberCreate, update: updateSchema(familyMemberCreate) },
   events: { create: eventCreate, update: eventUpdate },
-  guests: { create: guestCreate, update: updateSchema(guestCreate) },
-  expenses: { create: expenseCreate, update: updateSchema(expenseCreate) },
-  vendors: { create: vendorCreate, update: updateSchema(vendorCreate) },
-  tasks: { create: taskCreate, update: updateSchema(taskCreate) },
-  shopping: { create: shoppingCreate, update: shoppingUpdate },
-  reminders: { create: reminderCreate, update: updateSchema(reminderCreate) },
+  guests: { create: legacyEventAssociation(guestCreate), update: legacyEventAssociation(updateSchema(guestCreate)) },
+  expenses: { create: legacyEventAssociation(expenseCreate), update: legacyEventAssociation(updateSchema(expenseCreate)) },
+  vendors: { create: legacyEventAssociation(vendorCreate), update: legacyEventAssociation(updateSchema(vendorCreate)) },
+  tasks: { create: legacyEventAssociation(taskCreate), update: legacyEventAssociation(updateSchema(taskCreate)) },
+  shopping: { create: legacyEventAssociation(shoppingCreate), update: legacyEventAssociation(shoppingUpdate) },
+  reminders: { create: legacyEventAssociation(reminderCreate), update: legacyEventAssociation(updateSchema(reminderCreate)) },
   functions: { create: functionCreate, update: updateSchema(functionCreate) },
   checklist: { create: checklistCreate, update: updateSchema(checklistCreate) },
   schedule: { create: scheduleCreate, update: updateSchema(scheduleCreate) },
@@ -181,9 +203,11 @@ export const resourceListQuerySchema = z.object({
   sortBy: z.string().min(1).max(40).optional(),
   sortOrder: z.enum(["asc", "desc"]).default("desc"),
   search: z.string().trim().max(100).optional(),
+  inactive: z.enum(["true", "false"]).transform((value) => value === "true").default(false),
   familyId: objectIdSchema,
   eventId: objectIdSchema.optional(),
   relatedEvent: objectIdSchema.optional(),
+  familyMemberId: z.union([objectIdSchema, z.literal("unassigned")]).optional(),
   status: z.string().max(40).optional(),
   shoppingType: z.enum(SHOPPING_TYPES).optional(),
   category: z.string().max(60).optional(),

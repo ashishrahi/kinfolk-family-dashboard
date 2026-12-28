@@ -51,14 +51,17 @@ There are no seeded users or built-in test credentials. If the configured databa
 | `npm run lint` | Run ESLint on `src` |
 | `npm test` | Run unit tests |
 | `npm run db:indexes` | Create declared MongoDB indexes |
+| `npm run db:migrate-event-associations` | Convert legacy single-event links into `eventIds` arrays |
 
 Production auto-indexing is disabled. Apply schema/index changes through the explicit index-provisioning command during deployment.
+
+Event-associated records store their associations as `eventIds` arrays. Legacy `eventId` and `relatedEvent` request fields are accepted as single-event inputs, and the migration command below converts existing records in place. Review the target database and take a backup before running it; the command is explicit and is not run automatically.
 
 ## API conventions
 
 - All endpoints are same-origin Next.js Route Handlers and use JSON.
 - Mutating requests require a valid same-origin `Origin` (or non-cross-site Fetch Metadata).
-- Successful responses use `{ "success": true, "message": "...", "data": ... }`; list endpoints include pagination metadata.
+- Successful responses use `{ "success": true, "message": "...", "data": ... }`; list endpoints include `page`, `limit`, `total`, `totalPages`, `hasNextPage`, and `hasPrevPage` metadata.
 - Errors use `{ "success": false, "message": "...", "code": "...", "errors": [...] }` (`errors` is included for validation details). Unexpected errors do not expose database messages or stack traces.
 - Protected resource endpoints require the HTTP-only session cookie and a `familyId` query parameter. A membership check is performed before family-scoped database access. IDs supplied in request bodies do not grant access.
 - Collection list endpoints accept `page` (default 1), `limit` (default 20, max 100), `sortBy`, `sortOrder`, and `search` where supported. Filters are resource-specific and allowlisted; date filters use `dateFrom` and `dateTo` in ISO format.
@@ -81,17 +84,20 @@ Production auto-indexing is disabled. Apply schema/index changes through the exp
 | `/api/events/:eventId` | `GET`, `PATCH`, `DELETE` | Manage an event; dependent records must be removed first |
 | `/api/events/:eventId/budget-summary` | `GET` | Aggregated budget and expense totals |
 | `/api/events/:eventId/functions` | `GET`, `POST` | Manage event functions |
+| `/api/functions` | `GET` | Family-scoped, paginated function list across events |
 | `/api/events/:eventId/functions/:functionId` | `GET`, `PATCH`, `DELETE` | Manage one event function |
 | `/api/events/:eventId/checklist` | `GET`, `POST` | Manage event checklist items |
+| `/api/checklist` | `GET` | Family-scoped, paginated checklist across events |
 | `/api/events/:eventId/checklist/:itemId` | `GET`, `PATCH`, `DELETE` | Manage one checklist item |
 | `/api/events/:eventId/schedule` | `GET`, `POST` | Manage event schedule items |
+| `/api/schedule` | `GET` | Family-scoped, paginated schedule across events |
 | `/api/events/:eventId/schedule/:itemId` | `GET`, `PATCH`, `DELETE` | Manage one schedule item |
 | `/api/guests`, `/api/expenses`, `/api/vendors` | `GET`, `POST` | List or create family event records |
 | `/api/guests/:id`, `/api/expenses/:id`, `/api/vendors/:id` | `GET`, `PATCH`, `DELETE` | Manage one record |
 | `/api/tasks`, `/api/shopping`, `/api/reminders` | `GET`, `POST` | List or create family records |
 | `/api/tasks/:id`, `/api/shopping/:id`, `/api/reminders/:id` | `GET`, `PATCH`, `DELETE` | Manage one record |
 
-The Event Planning workspace lists event functions through `/api/events/:eventId/functions`; each function is scoped to its parent event and family. Shopping items support optional estimated and actual prices, both stored in rupees.
+Workspace listings fetch one server-side page at a time, with 10, 20, or 50 rows per page. Search, filters, event scope, and sort order are applied before counts and pagination. The Event Planning, checklist, and schedule workspaces list records across events through their family-scoped collection routes; event-nested routes remain available for event-specific CRUD. Shopping items support optional estimated and actual prices, both stored in rupees.
 
 Collection list examples:
 
@@ -120,7 +126,7 @@ Use a non-production MongoDB database for end-to-end testing:
 
 1. Register a test account from `/login` with an email address you control and a unique password. Registration creates the user, family, and `OWNER` membership in one transaction; the password is stored as a bcrypt hash.
 2. Sign out and sign back in with the new account. A successful response sets the HTTP-only session cookie; a wrong password should be rejected.
-3. Create an event with a budget, then add a function, expense, guest, vendor, checklist item, or schedule entry and select that event where prompted.
+3. Create an event with a budget, then add a function, expense, guest, vendor, checklist item, or schedule entry and select one or more events where prompted.
 4. Refresh the workspace; the new record should be returned by its family-scoped GET route.
 5. Change a task, shopping-item, reminder, or checklist status; refresh again to confirm the PATCH persisted.
 6. Sign in as a user outside the family and confirm the same family ID is rejected.

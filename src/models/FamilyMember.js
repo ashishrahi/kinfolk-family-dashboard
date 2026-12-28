@@ -1,6 +1,8 @@
 import mongoose from "mongoose";
+import { softDeleteFields } from "@/models/soft-delete-fields";
 
 const familyMemberSchema = new mongoose.Schema({
+  ...softDeleteFields,
   familyId: { type: mongoose.Schema.Types.ObjectId, ref: "Family", required: true, index: true },
   name: { type: String, required: true, trim: true, minlength: 2, maxlength: 120 },
   relationship: { type: String, required: true, trim: true, maxlength: 50 },

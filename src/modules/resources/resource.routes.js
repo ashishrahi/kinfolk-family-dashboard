@@ -18,6 +18,10 @@ export function itemRoutes(name, idParameter = "id") {
       const { [idParameter]: id } = await context.params;
       return controller.update(name, request, id);
     }),
+    POST: apiHandler(async (request, context) => {
+      const { [idParameter]: id } = await context.params;
+      return controller.restore(name, request, id);
+    }),
     DELETE: apiHandler(async (request, context) => {
       const { [idParameter]: id } = await context.params;
       return controller.remove(name, request, id);
@@ -47,6 +51,10 @@ export function eventChildItemRoutes(name) {
     PATCH: apiHandler(async (request, context) => {
       const { eventId, functionId, itemId } = await context.params;
       return controller.update(name, request, functionId || itemId, eventId);
+    }),
+    POST: apiHandler(async (request, context) => {
+      const { eventId, functionId, itemId } = await context.params;
+      return controller.restore(name, request, functionId || itemId, eventId);
     }),
     DELETE: apiHandler(async (request, context) => {
       const { eventId, functionId, itemId } = await context.params;

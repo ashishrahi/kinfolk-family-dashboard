@@ -14,7 +14,7 @@ function parseQuery(request, name, parentEventId) {
   if (!parsed.success) throw parsed.error;
   const query = parsed.data;
   const filters = definition.filters || {};
-  const filterKeys = ["status", "category", "relationship", "eventType", "shoppingType", "rsvpStatus", "paymentStatus", "priority", "assignedTo", "relatedEvent", "isCompleted"];
+  const filterKeys = ["status", "category", "relationship", "eventType", "shoppingType", "rsvpStatus", "paymentStatus", "priority", "assignedTo", "eventId", "familyMemberId", "isCompleted"];
   for (const key of filterKeys) {
     if (query[key] !== undefined && !Object.hasOwn(filters, key)) {
       throw new ApiError(400, `${key} is not a supported filter for this resource`, "INVALID_FILTER");
@@ -31,8 +31,11 @@ function parseQuery(request, name, parentEventId) {
   if (query.eventId && (!definition.eventField || parentEventId)) {
     throw new ApiError(400, "eventId is not a supported filter for this resource", "INVALID_FILTER");
   }
-  if (query.relatedEvent && !definition.relatedEventField) throw new ApiError(400, "relatedEvent is not a supported filter for this resource", "INVALID_FILTER");
+  if (query.relatedEvent && !definition.eventField) throw new ApiError(400, "relatedEvent is not a supported filter for this resource", "INVALID_FILTER");
   if (query.assignedTo && !definition.assignedField) throw new ApiError(400, "assignedTo is not a supported filter for this resource", "INVALID_FILTER");
+  if (query.familyMemberId && !definition.familyMemberField) {
+    throw new ApiError(400, "familyMemberId is not a supported filter for this resource", "INVALID_FILTER");
+  }
   if ((query.dateFrom || query.dateTo) && !definition.dateField) {
     throw new ApiError(400, "Date filtering is not supported for this resource", "INVALID_FILTER");
   }
@@ -99,5 +102,13 @@ export async function remove(name, request, id, parentEventId) {
   const user = await authenticate(request);
   const familyId = parseFamilyId(request);
   await resourceService.remove(name, user.id, familyId, id, parentEventId);
-  return successResponse(null, `${name} deleted successfully`);
+  return successResponse(null, "Record moved to inactive");
+}
+
+export async function restore(name, request, id, parentEventId) {
+  assertSameOrigin(request);
+  const user = await authenticate(request);
+  const familyId = parseFamilyId(request);
+  const result = await resourceService.restore(name, user.id, familyId, id, parentEventId);
+  return successResponse(result, "Record restored successfully");
 }

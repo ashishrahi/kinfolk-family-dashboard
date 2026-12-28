@@ -1,13 +1,10 @@
 import Event from "@/models/Event";
 import Expense from "@/models/Expense";
-import Task from "@/models/Task";
-import ShoppingItem from "@/models/ShoppingItem";
-import Reminder from "@/models/Reminder";
-import EventChecklistItem from "@/models/EventChecklistItem";
 import { ApiError } from "@/errors/api-error";
 import { requireRole } from "@/middleware/authorize";
 import {
-  assertAssigneeBelongsToFamily, assertEventBelongsToFamily, requireFamilyMembership,
+  assertAssigneeBelongsToFamily, assertEventBelongsToFamily, assertFamilyMemberBelongsToFamily,
+  requireFamilyMembership,
 } from "@/middleware/family-access";
 import { getResourceDefinition } from "@/modules/resources/resource-definitions";
 import * as resourceRepository from "@/modules/resources/resource.repository";
@@ -20,10 +17,14 @@ function validateTimeRange(values) {
 }
 
 async function validateRelationships(definition, familyId, values) {
-  if (values.eventId) await assertEventBelongsToFamily(values.eventId, familyId);
-  if (values.relatedEvent) await assertEventBelongsToFamily(values.relatedEvent, familyId);
+  if (values.eventIds && definition.eventField) {
+    await Promise.all(values.eventIds.map((eventId) => assertEventBelongsToFamily(eventId, familyId)));
+  }
   if (definition.assignedField && values[definition.assignedField]) {
     await assertAssigneeBelongsToFamily(values[definition.assignedField], familyId);
+  }
+  if (definition.familyMemberField && values[definition.familyMemberField]) {
+    await assertFamilyMemberBelongsToFamily(values[definition.familyMemberField], familyId);
   }
   if (definition.parentEventField) validateTimeRange(values);
 }
@@ -33,10 +34,13 @@ export async function list(name, userId, query, parentEventId) {
   const familyId = parseObjectId(query.familyId, "familyId");
   await requireFamilyMembership(userId, familyId);
   if (parentEventId) await assertEventBelongsToFamily(parentEventId, familyId);
-  if (query.eventId && definition.eventField) await assertEventBelongsToFamily(query.eventId, familyId);
-  if (query.relatedEvent && definition.relatedEventField) await assertEventBelongsToFamily(query.relatedEvent, familyId);
+  const eventFilterId = query.eventId || query.relatedEvent;
+  if (eventFilterId && definition.eventField) await assertEventBelongsToFamily(eventFilterId, familyId);
   if (query.assignedTo && definition.assignedField) {
     await assertAssigneeBelongsToFamily(query.assignedTo, familyId);
+  }
+  if (query.familyMemberId && query.familyMemberId !== "unassigned" && definition.familyMemberField) {
+    await assertFamilyMemberBelongsToFamily(query.familyMemberId, familyId);
   }
   const result = await resourceRepository.listDocuments(definition, familyId, query, parentEventId);
   return result;
@@ -61,7 +65,9 @@ export async function create(name, userId, familyIdValue, values, parentEventId)
   const documentValues = {
     ...values,
     familyId,
-    ...(definition.parentEventField ? { [definition.parentEventField]: parentEventId } : {}),
+    ...(definition.parentEventField ? {
+      [definition.parentEventField]: [...new Set([parentEventId, ...(values.eventIds || [])].filter(Boolean))],
+    } : {}),
     ...(definition.createdBy ? { createdBy: userId } : {}),
   };
   return resourceRepository.insertDocument(definition, documentValues);
@@ -77,9 +83,21 @@ export async function update(name, userId, familyIdValue, idValue, values, paren
     await resourceRepository.findDocument(definition, familyId, id, parentEventId),
     name,
   );
+  const existingEventIds = Array.isArray(existing.eventIds)
+    ? existing.eventIds
+    : [existing.relatedEvent].filter(Boolean);
+  const eventIds = values.eventIds ?? existingEventIds;
+  let updateValues = values;
+  const existingFamilyMemberId = existing[definition.familyMemberField]?._id
+    || existing[definition.familyMemberField];
+  if (definition.familyMemberField && values[definition.familyMemberField] == null && existingFamilyMemberId
+    && await resourceRepository.isInactiveFamilyMember(familyId, existingFamilyMemberId)) {
+    updateValues = { ...values };
+    delete updateValues[definition.familyMemberField];
+  }
   if (name === "shopping"
     && (values.shoppingType ?? existing.shoppingType) === "EVENT"
-    && !(values.relatedEvent ?? existing.relatedEvent)) {
+    && !eventIds.length) {
     throw new ApiError(400, "An event is required for event shopping", "EVENT_REQUIRED");
   }
   await validateRelationships(definition, familyId, values);
@@ -96,31 +114,8 @@ export async function update(name, userId, familyIdValue, idValue, values, paren
       throw new ApiError(400, "endDate must be on or after startDate", "INVALID_DATE_RANGE");
     }
   }
-  const updated = await resourceRepository.updateDocument(definition, familyId, id, values, parentEventId);
+  const updated = await resourceRepository.updateDocument(definition, familyId, id, updateValues, parentEventId);
   return resourceRepository.ensureFound(updated, name);
-}
-
-async function assertNoEventDependants(familyId, eventId) {
-  const relatedModels = [
-    ["guests", "eventId"], ["expenses", "eventId"], ["vendors", "eventId"],
-    ["functions", "eventId"], ["checklist", "eventId"], ["schedule", "eventId"],
-    ["tasks", "relatedEvent"], ["reminders", "relatedEvent"], ["shopping", "relatedEvent"],
-  ];
-  for (const [name, field] of relatedModels) {
-    const definition = getResourceDefinition(name);
-    if (await definition.model.exists({ familyId, [field]: eventId })) {
-      throw new ApiError(409, "Remove the event's related records before deleting it", "EVENT_HAS_DEPENDENCIES");
-    }
-  }
-}
-
-async function assertNoFamilyMemberAssignments(familyId, memberId) {
-  const assignmentModels = [Task, ShoppingItem, Reminder, EventChecklistItem];
-  for (const model of assignmentModels) {
-    if (await model.exists({ familyId, assignedTo: memberId })) {
-      throw new ApiError(409, "Reassign this family member's tasks before deleting the profile", "FAMILY_MEMBER_HAS_ASSIGNMENTS");
-    }
-  }
 }
 
 export async function remove(name, userId, familyIdValue, idValue, parentEventId) {
@@ -129,18 +124,25 @@ export async function remove(name, userId, familyIdValue, idValue, parentEventId
   const id = parseObjectId(idValue);
   await requireFamilyMembership(userId, familyId);
   if (parentEventId) await assertEventBelongsToFamily(parentEventId, familyId);
-  resourceRepository.ensureFound(await resourceRepository.findDocument(definition, familyId, id, parentEventId), name);
-  if (name === "events") await assertNoEventDependants(familyId, id);
-  if (name === "familyMembers") await assertNoFamilyMemberAssignments(familyId, id);
-  const deleted = await resourceRepository.deleteDocument(definition, familyId, id, parentEventId);
-  return resourceRepository.ensureFound(deleted, name);
+  const deactivated = await resourceRepository.deactivateDocument(definition, familyId, id, userId, parentEventId);
+  return resourceRepository.ensureFound(deactivated, name);
+}
+
+export async function restore(name, userId, familyIdValue, idValue, parentEventId) {
+  const definition = getResourceDefinition(name);
+  const familyId = parseObjectId(familyIdValue, "familyId");
+  const id = parseObjectId(idValue);
+  await requireFamilyMembership(userId, familyId);
+  if (parentEventId) await assertEventBelongsToFamily(parentEventId, familyId);
+  const restored = await resourceRepository.restoreDocument(definition, familyId, id, parentEventId);
+  return resourceRepository.ensureFound(restored, name);
 }
 
 export async function getBudgetSummary(userId, familyIdValue, eventIdValue) {
   const familyId = parseObjectId(familyIdValue, "familyId");
   const eventId = parseObjectId(eventIdValue, "eventId");
   await requireFamilyMembership(userId, familyId);
-  const event = await Event.findOne({ _id: eventId, familyId }).select("_id budget").lean();
+  const event = await Event.findOne({ _id: eventId, familyId, isActive: { $ne: false } }).select("_id budget").lean();
   if (!event) throw new ApiError(404, "Event not found in this family", "EVENT_NOT_FOUND");
   const categories = await resourceRepository.sumEventExpenses(Expense, familyId, eventId);
   return createBudgetSummary(event.budget, categories);
