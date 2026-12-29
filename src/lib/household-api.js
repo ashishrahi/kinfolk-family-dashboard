@@ -35,6 +35,15 @@ export async function householdRequest(path, { familyId, method = "GET", body, q
   }
 }
 
+export async function fetchProjectAssignments(familyId, projectId, signal) {
+  const result = await householdRequest("/api/household/assignments", {
+    familyId,
+    query: { projectId, limit: "100", status: "ACTIVE" },
+    signal,
+  });
+  return result.data;
+}
+
 export function idOf(value) {
   return String(value?._id || value?.id || value || "");
 }

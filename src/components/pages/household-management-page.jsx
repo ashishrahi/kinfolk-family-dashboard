@@ -8,12 +8,16 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { householdRequest, dateInputValue, idOf } from "@/lib/household-api";
+import { householdRequest, fetchProjectAssignments, dateInputValue, idOf } from "@/lib/household-api";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { notifyToast } from "@/lib/toast-events";
-import { CalendarDays, Clock3, MapPin, Phone, Plus, Save, Search, UserRound, WalletCards, Wrench, X } from "lucide-react";
+import { CalendarDays, Clock3, MapPin, Phone, Plus, RefreshCw, Save, Search, UserRound, WalletCards, Wrench, X } from "lucide-react";
 import { batchAttendanceSchema, buildFormSchema, validateForm } from "@/lib/form-validation";
 import { ATTENDANCE_STATUSES } from "@/config/constants";
+import { calculatePurchaseTotal, purchaseTotalCost } from "@/lib/material-pricing";
+import {
+  assignedStaffFromProjectAssignments, changeAttendanceProject, isStaffAssignedToProject,
+} from "@/lib/attendance-assignment";
 
 const resourceForSection = {
   projects: "projects",
@@ -101,7 +105,7 @@ export function fieldsFor(resource, context) {
     purchases: [
       ...projectField, ...materialField,
       { name: "quantityPurchased", label: "Quantity purchased", type: "number", min: 0.001, required: true },
-      { name: "purchasePrice", label: "Unit purchase price", type: "number", min: 0, required: true },
+      { name: "purchasePrice", label: "Unit price (₹)", type: "number", min: 0, required: true },
       { name: "purchaseDate", label: "Purchase date", type: "date", required: true },
       { name: "paymentStatus", label: "Payment status", type: "select", options: options.paymentStatus.map((item) => [item, label(item)]) },
       { name: "paidAmount", label: "Amount paid", type: "number", min: 0 },
@@ -160,7 +164,19 @@ function recordSubtitle(resource, record) {
   if (resource === "assignments") return `${record.staffId?.name || "Staff"} · ${formatCurrency(record.agreedDailyFee)} / day`;
   if (resource === "attendance") return `${record.staffId?.name || "Staff"} · ${formatDate(record.date)} · ${label(record.status)} · ${formatCurrency(record.dailyFeeSnapshot)}`;
   if (resource === "materials") return `${record.category} · ${record.unit}${record.tracksStock ? ` · Stock ${record.currentStock}${record.minimumStock !== undefined ? ` · Minimum ${record.minimumStock}` : ""}` : ""}`;
-  if (resource === "purchases") return `${record.materialId?.name || "Material"} · ${record.quantityPurchased} · ${formatCurrency(record.totalAmount)} · ${label(record.paymentStatus)} · ${formatDate(record.purchaseDate)}`;
+  if (resource === "purchases") {
+    const total = purchaseTotalCost(record);
+    const unitPrice = Number.isFinite(record.purchasePrice) && record.purchasePrice >= 0
+      ? formatCurrency(record.purchasePrice) : "Not recorded";
+    return [
+      record.materialId?.name || "Material",
+      `${record.quantityPurchased}${record.materialId?.unit ? ` ${record.materialId.unit}` : ""}`,
+      `Unit price ${unitPrice}`,
+      `Total cost ${total === null ? "Not recorded" : formatCurrency(total)}`,
+      `Project ${record.projectId?.name || "Not recorded"}`,
+      formatDate(record.purchaseDate),
+    ].join(" · ");
+  }
   if (resource === "expenses") return `${label(record.category)} · ${formatDate(record.date)} · ${formatCurrency(record.amount)} · ${label(record.paymentStatus)}`;
   if (resource === "payments") return `${record.staffId?.name || "Staff"} · ${formatDate(record.paymentDate)} · ${formatCurrency(record.amount)}${record.isAdvance ? " · Advance" : ""}`;
   return `${formatDate(record.date)}${record.progress !== undefined ? ` · ${record.progress}% progress` : ""}`;
@@ -175,11 +191,62 @@ function recordFields(record) {
 
 function EntityDialog({ open, onOpenChange, resource, record, context, onSave }) {
   const fields = useMemo(() => fieldsFor(resource, context), [resource, context]);
-  const schema = useMemo(() => buildFormSchema(fields, { workspace: resource }), [fields, resource]);
   const [values, setValues] = useState({});
+  const [projectAssignments, setProjectAssignments] = useState([]);
+  const [assignmentsLoading, setAssignmentsLoading] = useState(false);
+  const [assignmentLoadError, setAssignmentLoadError] = useState("");
+  const [assignmentRetry, setAssignmentRetry] = useState(0);
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const purchaseTotal = resource === "purchases"
+    ? calculatePurchaseTotal(values.quantityPurchased, values.purchasePrice) : null;
+  const selectedProjectId = resource === "attendance"
+    ? idOf(values.projectId || context.projectId)
+    : "";
+  const assignedStaff = useMemo(
+    () => assignedStaffFromProjectAssignments(projectAssignments, selectedProjectId),
+    [projectAssignments, selectedProjectId],
+  );
+  const formFields = useMemo(() => fields.map((field) => (
+    resource === "attendance" && field.name === "staffId"
+      ? {
+        ...field,
+        disabled: !selectedProjectId || assignmentsLoading || Boolean(assignmentLoadError),
+        options: assignedStaff.map((person) => [idOf(person), `${person.name} · ${person.skill}`]),
+      }
+      : resource === "purchases" && field.name === "purchasePrice" && record && record.purchasePrice == null
+        ? { ...field, required: false }
+      : field
+  )), [assignmentLoadError, assignmentsLoading, assignedStaff, fields, record, resource, selectedProjectId]);
+  const schema = useMemo(() => buildFormSchema(formFields, { workspace: resource }), [formFields, resource]);
+
+  useEffect(() => {
+    if (!open || resource !== "attendance" || !context.familyId || !selectedProjectId) {
+      setProjectAssignments([]);
+      setAssignmentsLoading(false);
+      setAssignmentLoadError("");
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setProjectAssignments([]);
+    setAssignmentsLoading(true);
+    setAssignmentLoadError("");
+    fetchProjectAssignments(context.familyId, selectedProjectId, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setProjectAssignments(result);
+      })
+      .catch((loadError) => {
+        if (!controller.signal.aborted && loadError.name !== "AbortError") {
+          setAssignmentLoadError(loadError.message || "Unable to load project staff assignments.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setAssignmentsLoading(false);
+      });
+    return () => controller.abort();
+  }, [assignmentRetry, context.familyId, open, resource, selectedProjectId]);
 
   useEffect(() => {
     if (!open) return;
@@ -220,6 +287,15 @@ function EntityDialog({ open, onOpenChange, resource, record, context, onSave })
       if (field.type === "checkbox") formValues[field.name] = Boolean(values[field.name]);
     }
     const validation = await validateForm(schema, formValues);
+    if (resource === "attendance" && !isStaffAssignedToProject(validation.values?.staffId || values.staffId, assignedStaff)) {
+      setFieldErrors({
+        ...validation.errors,
+        staffId: selectedProjectId
+          ? "Select a staff member assigned to this project."
+          : "Select a project before choosing a staff member.",
+      });
+      return;
+    }
     if (Object.keys(validation.errors).length) {
       setFieldErrors(validation.errors);
       return;
@@ -242,6 +318,20 @@ function EntityDialog({ open, onOpenChange, resource, record, context, onSave })
     }
   }
 
+  function updateField(field, event) {
+    const value = field.type === "checkbox" ? event.target.checked : event.target.value;
+    if (resource === "attendance" && field.name === "projectId") {
+      setValues((current) => changeAttendanceProject(current, value));
+      setProjectAssignments([]);
+      setAssignmentsLoading(Boolean(value));
+      setAssignmentLoadError("");
+      setFieldErrors((current) => ({ ...current, projectId: undefined, staffId: undefined }));
+      return;
+    }
+    setValues((current) => ({ ...current, [field.name]: value }));
+    setFieldErrors((current) => ({ ...current, [field.name]: undefined }));
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -251,7 +341,7 @@ function EntityDialog({ open, onOpenChange, resource, record, context, onSave })
         </DialogHeader>
         <form onSubmit={submit} noValidate className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            {fields.filter((field) => field.type !== "hidden").map((field) => (
+            {formFields.filter((field) => field.type !== "hidden").map((field) => (
               <label key={field.name} htmlFor={`household-field-${field.name}`} className={`space-y-1.5 text-xs font-medium ${field.type === "textarea" ? "sm:col-span-2" : ""}`}>
                 <span className="flex items-center gap-1.5">
                   {field.type === "date" ? <CalendarDays aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground" />
@@ -264,15 +354,15 @@ function EntityDialog({ open, onOpenChange, resource, record, context, onSave })
                   {field.label}{field.required && <span aria-hidden="true" className="text-destructive">*</span>}
                 </span>
                 {field.type === "textarea" ? (
-                  <textarea id={`household-field-${field.name}`} aria-invalid={Boolean(fieldErrors[field.name])} aria-describedby={fieldErrors[field.name] ? `household-error-${field.name}` : undefined} value={values[field.name] || ""} onChange={(event) => setValues((state) => ({ ...state, [field.name]: event.target.value }))} rows={3} className={`w-full rounded-lg border bg-white px-3 py-2 text-sm font-normal outline-none focus:ring-2 focus:ring-ring ${fieldErrors[field.name] ? "border-destructive" : ""}`} />
+                  <textarea id={`household-field-${field.name}`} aria-invalid={Boolean(fieldErrors[field.name])} aria-describedby={fieldErrors[field.name] ? `household-error-${field.name}` : undefined} value={values[field.name] || ""} onChange={(event) => updateField(field, event)} rows={3} className={`w-full rounded-lg border bg-white px-3 py-2 text-sm font-normal outline-none focus:ring-2 focus:ring-ring ${fieldErrors[field.name] ? "border-destructive" : ""}`} />
                 ) : field.type === "select" ? (
-                  <select id={`household-field-${field.name}`} required={field.required} aria-invalid={Boolean(fieldErrors[field.name])} aria-describedby={fieldErrors[field.name] ? `household-error-${field.name}` : undefined} value={values[field.name] || ""} onChange={(event) => setValues((state) => ({ ...state, [field.name]: event.target.value }))} className={`h-10 w-full rounded-lg border bg-white px-3 text-sm font-normal outline-none focus:ring-2 focus:ring-ring ${fieldErrors[field.name] ? "border-destructive" : ""}`}>
+                  <select id={`household-field-${field.name}`} required={field.required} disabled={field.disabled} aria-invalid={Boolean(fieldErrors[field.name])} aria-describedby={fieldErrors[field.name] ? `household-error-${field.name}` : undefined} value={values[field.name] || ""} onChange={(event) => updateField(field, event)} className={`h-10 w-full rounded-lg border bg-white px-3 text-sm font-normal outline-none focus:ring-2 focus:ring-ring ${fieldErrors[field.name] ? "border-destructive" : ""}`}>
                     <option value="">Select {field.label.toLowerCase()}</option>
                     {field.options?.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
                   </select>
                 ) : field.type === "checkbox" ? (
                   <span className={`flex h-10 items-center gap-2 rounded-lg border bg-white px-3 text-sm font-normal ${fieldErrors[field.name] ? "border-destructive" : ""}`}>
-                    <input type="checkbox" checked={Boolean(values[field.name])} onChange={(event) => setValues((state) => ({ ...state, [field.name]: event.target.checked }))} />
+                    <input type="checkbox" checked={Boolean(values[field.name])} onChange={(event) => updateField(field, event)} />
                     Enabled
                   </span>
                 ) : (
@@ -286,18 +376,42 @@ function EntityDialog({ open, onOpenChange, resource, record, context, onSave })
                     aria-invalid={Boolean(fieldErrors[field.name])}
                     aria-describedby={fieldErrors[field.name] ? `household-error-${field.name}` : undefined}
                     value={values[field.name] || ""}
-                    onChange={(event) => setValues((state) => ({ ...state, [field.name]: event.target.value }))}
+                    onChange={(event) => updateField(field, event)}
                     className={fieldErrors[field.name] ? "border-destructive" : undefined}
                   />
                 )}
                 {fieldErrors[field.name] && <span id={`household-error-${field.name}`} className="block text-xs font-normal text-destructive">{fieldErrors[field.name]}</span>}
+                {resource === "attendance" && field.name === "staffId" && (
+                  assignmentsLoading ? <span role="status" className="block text-xs font-normal text-muted-foreground">Loading staff assigned to this project…</span>
+                    : assignmentLoadError ? (
+                      <span role="alert" className="flex items-center justify-between gap-2 text-xs font-normal text-destructive">
+                        Could not load assigned staff: {assignmentLoadError} <button type="button" onClick={() => setAssignmentRetry((retry) => retry + 1)} className="inline-flex items-center gap-1 font-medium underline underline-offset-2"><RefreshCw aria-hidden="true" className="h-3 w-3" />Retry</button>
+                      </span>
+                    )
+                      : selectedProjectId && !assignedStaff.length ? (
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          No active staff are assigned to this project.{" "}
+                          <Link className="font-medium text-primary underline underline-offset-2" href={`/household/projects/${selectedProjectId}/workers`}>Assign workers</Link>
+                        </span>
+                      )
+                        : !selectedProjectId ? <span className="block text-xs font-normal text-muted-foreground">Select a project to see its assigned staff.</span>
+                          : null
+                )}
               </label>
             ))}
           </div>
+          {resource === "purchases" && (
+            <div className="rounded-lg border bg-muted/30 px-3 py-2.5" aria-live="polite">
+              <p className="text-xs font-medium text-muted-foreground">Total cost (₹)</p>
+              <p className="mt-1 text-sm font-semibold">
+                {purchaseTotal === null ? "Enter a positive quantity and unit price to calculate." : formatCurrency(purchaseTotal)}
+              </p>
+            </div>
+          )}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}><X aria-hidden="true" className="h-4 w-4" />Cancel</Button>
-            <Button type="submit" disabled={saving}><Save aria-hidden="true" className="h-4 w-4" />{saving ? "Saving…" : "Save"}</Button>
+            <Button type="submit" disabled={saving || (resource === "attendance" && (assignmentsLoading || Boolean(assignmentLoadError)))}><Save aria-hidden="true" className="h-4 w-4" />{saving ? "Saving…" : "Save"}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -309,6 +423,9 @@ function BatchAttendanceDialog({ open, onOpenChange, familyId, initialProjectId,
   const [projectId, setProjectId] = useState(initialProjectId || "");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [assignments, setAssignments] = useState([]);
+  const [assignmentsLoading, setAssignmentsLoading] = useState(false);
+  const [assignmentLoadError, setAssignmentLoadError] = useState("");
+  const [assignmentRetry, setAssignmentRetry] = useState(0);
   const [statuses, setStatuses] = useState({});
   const [fieldErrors, setFieldErrors] = useState({});
   const [error, setError] = useState("");
@@ -320,18 +437,40 @@ function BatchAttendanceDialog({ open, onOpenChange, familyId, initialProjectId,
   useEffect(() => {
     if (!open || !projectId || !familyId) {
       setAssignments([]);
+      setStatuses({});
+      setAssignmentsLoading(false);
+      setAssignmentLoadError("");
       return;
     }
-    let active = true;
-    householdRequest("/api/household/assignments", { familyId, query: { projectId, limit: "100", status: "ACTIVE" } })
+    const controller = new AbortController();
+    setAssignments([]);
+    setStatuses({});
+    setAssignmentsLoading(true);
+    setAssignmentLoadError("");
+    fetchProjectAssignments(familyId, projectId, controller.signal)
       .then((result) => {
-        if (!active) return;
-        setAssignments(result.data);
-        setStatuses(Object.fromEntries(result.data.map((item) => [idOf(item.staffId), "PRESENT"])));
+        if (controller.signal.aborted) return;
+        setAssignments(result);
+        setStatuses(Object.fromEntries(result.map((item) => [idOf(item.staffId), "PRESENT"])));
       })
-      .catch((loadError) => { if (active) setError(loadError.message); });
-    return () => { active = false; };
-  }, [familyId, open, projectId]);
+      .catch((loadError) => {
+        if (!controller.signal.aborted && loadError.name !== "AbortError") {
+          setAssignmentLoadError(loadError.message || "Unable to load project staff assignments.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setAssignmentsLoading(false);
+      });
+    return () => controller.abort();
+  }, [assignmentRetry, familyId, open, projectId]);
+
+  function changeProject(nextProjectId) {
+    setProjectId(nextProjectId);
+    setAssignments([]);
+    setStatuses({});
+    setAssignmentLoadError("");
+    setAssignmentsLoading(Boolean(nextProjectId));
+  }
 
   async function submit(event) {
     event.preventDefault();
@@ -372,7 +511,7 @@ function BatchAttendanceDialog({ open, onOpenChange, familyId, initialProjectId,
         <form onSubmit={submit} noValidate className="space-y-4">
           {!initialProjectId && (
             <label className="block space-y-1.5 text-xs font-medium">Project
-              <select value={projectId} onChange={(event) => setProjectId(event.target.value)} required aria-invalid={Boolean(fieldErrors.projectId)} aria-describedby={fieldErrors.projectId ? "batch-project-error" : undefined} className={`mt-1 h-10 w-full rounded-lg border bg-white px-3 text-sm font-normal ${fieldErrors.projectId ? "border-destructive" : ""}`}>
+              <select value={projectId} onChange={(event) => changeProject(event.target.value)} required aria-invalid={Boolean(fieldErrors.projectId)} aria-describedby={fieldErrors.projectId ? "batch-project-error" : undefined} className={`mt-1 h-10 w-full rounded-lg border bg-white px-3 text-sm font-normal ${fieldErrors.projectId ? "border-destructive" : ""}`}>
                 <option value="">Select project</option>
                 {projects.map((project) => <option key={idOf(project)} value={idOf(project)}>{project.name}</option>)}
               </select>
@@ -384,6 +523,15 @@ function BatchAttendanceDialog({ open, onOpenChange, familyId, initialProjectId,
             {fieldErrors.date && <span id="batch-date-error" className="block text-xs font-normal text-destructive">{fieldErrors.date}</span>}
           </label>
           <div role="group" aria-label="Attendance status by worker" aria-describedby={fieldErrors.statuses ? "batch-status-error" : undefined} className="max-h-64 divide-y overflow-y-auto rounded-lg border">
+            {assignmentsLoading && <p role="status" className="p-4 text-sm text-muted-foreground">Loading assigned workers…</p>}
+            {!assignmentsLoading && assignmentLoadError && (
+              <p role="alert" className="flex items-center justify-between gap-3 p-4 text-sm text-destructive">
+                Unable to load project workers: {assignmentLoadError}
+                <button type="button" onClick={() => setAssignmentRetry((retry) => retry + 1)} aria-label="Retry loading project workers" title="Retry loading project workers" className="rounded p-1 hover:bg-muted">
+                  <RefreshCw aria-hidden="true" className="h-4 w-4" />
+                </button>
+              </p>
+            )}
             {assignments.map((assignment) => (
               <label key={idOf(assignment.staffId)} className="flex items-center justify-between gap-3 p-3 text-sm">
                 <span className="min-w-0"><span className="block truncate font-medium">{assignment.staffId?.name}</span><span className="text-xs text-muted-foreground">{formatCurrency(assignment.agreedDailyFee)} / day</span></span>
@@ -392,11 +540,16 @@ function BatchAttendanceDialog({ open, onOpenChange, familyId, initialProjectId,
                 </select>
               </label>
             ))}
-            {projectId && !assignments.length && <p className="p-4 text-sm text-muted-foreground">No active assigned workers.</p>}
+            {!assignmentsLoading && !assignmentLoadError && projectId && !assignments.length && (
+              <p className="p-4 text-sm text-muted-foreground">
+                No active workers are assigned to this project.{" "}
+                <Link className="font-medium text-primary underline underline-offset-2" href={`/household/projects/${projectId}/workers`}>Assign workers</Link>
+              </p>
+            )}
           </div>
           {fieldErrors.statuses && <p id="batch-status-error" className="text-xs text-destructive">{fieldErrors.statuses}</p>}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          <DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(false)}><X aria-hidden="true" className="h-4 w-4" />Cancel</Button><Button type="submit" disabled={saving || !assignments.length}><Save aria-hidden="true" className="h-4 w-4" />{saving ? "Saving…" : "Save attendance"}</Button></DialogFooter>
+          <DialogFooter><Button type="button" variant="outline" onClick={() => onOpenChange(false)}><X aria-hidden="true" className="h-4 w-4" />Cancel</Button><Button type="submit" disabled={saving || assignmentsLoading || Boolean(assignmentLoadError) || !assignments.length}><Save aria-hidden="true" className="h-4 w-4" />{saving ? "Saving…" : "Save attendance"}</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -415,6 +568,8 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
     ? ({ workers: "assignments", attendance: "attendance", materials: "purchases", expenses: "expenses", payments: "payments", activity: "activity" }[tab] || "projects")
     : resourceForSection[section];
   const [records, setRecords] = useState([]);
+  const [purchaseRecords, setPurchaseRecords] = useState([]);
+  const [purchaseMeta, setPurchaseMeta] = useState(null);
   const [projects, setProjects] = useState([]);
   const [staff, setStaff] = useState([]);
   const [materials, setMaterials] = useState([]);
@@ -423,6 +578,7 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
   const [projectRecord, setProjectRecord] = useState(null);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [purchasePage, setPurchasePage] = useState(1);
   const [meta, setMeta] = useState(null);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -437,11 +593,12 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
   const [batchOpen, setBatchOpen] = useState(false);
 
   const context = useMemo(() => ({
+    familyId,
     projectId: projectId || "",
     projects,
     staff: staff.filter((person) => person.status === "ACTIVE"),
     materials,
-  }), [materials, projectId, projects, staff]);
+  }), [familyId, materials, projectId, projects, staff]);
 
   const loadSupportingData = useCallback(async (signal) => {
     if (!familyId) return;
@@ -494,6 +651,24 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
       } else {
         setRecords([]);
       }
+      if (!isProjectDetail && section === "materials") {
+        requests.push(householdRequest("/api/household/purchases", {
+          familyId,
+          query: {
+            limit: "20", page: String(purchasePage),
+            ...(showInactive ? { inactive: "true" } : {}),
+          },
+          signal,
+        }).then((result) => {
+          if (!signal?.aborted) {
+            setPurchaseRecords(result.data);
+            setPurchaseMeta(result.meta);
+          }
+        }));
+      } else {
+        setPurchaseRecords([]);
+        setPurchaseMeta(null);
+      }
       await Promise.all([supportPromise, ...requests]);
       if (signal?.aborted) return;
       if (isProjectDetail) {
@@ -506,14 +681,14 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [familyId, filterProject, from, isProjectDetail, loadSupportingData, page, projectId, projects.length, resource, search, section, showInactive, staff.length, materials.length, staffStatus, to]);
+  }, [familyId, filterProject, from, isProjectDetail, loadSupportingData, page, projectId, projects.length, purchasePage, resource, search, section, showInactive, staff.length, materials.length, staffStatus, to]);
 
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
-  useEffect(() => { setPage(1); }, [search, filterProject, from, to, staffStatus, showInactive]);
+  useEffect(() => { setPage(1); setPurchasePage(1); }, [search, filterProject, from, to, staffStatus, showInactive]);
 
   function openForm(resourceName, record = null) {
     setFormResource(resourceName);
@@ -571,6 +746,8 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
       : tab === "overview"
         ? <Button variant="outline" onClick={() => openForm("projects", projectRecord)}>Edit project</Button>
         : <Button onClick={() => openForm(actionResource)}><Plus className="h-4 w-4" />Add {label(actionResource || "")}</Button>
+    : section === "materials"
+      ? <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => openForm("purchases")}><Plus className="h-4 w-4" />Add Purchase</Button><Button onClick={() => openForm("materials")}><Plus className="h-4 w-4" />Add Material</Button></div>
     : actionResource && !["overview", "reports"].includes(section)
       ? <Button onClick={() => openForm(actionResource)}><Plus className="h-4 w-4" />Add {label(actionResource)}</Button>
       : section === "overview" || section === "reports"
@@ -622,7 +799,13 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
           <Metric label="Completed projects" value={dashboard.completedProjects} />
           <Metric label="Total workers" value={dashboard.totalWorkers} />
           <Metric label="Today's attendance" value={dashboard.todaysAttendance} />
-          <Metric label="Material expenses" value={formatCurrency(dashboard.materialExpenses)} />
+          <Metric
+            label="Material expenses"
+            value={dashboard.materialExpenses === null
+              ? dashboard.materialPurchases ? "Price not recorded" : "No purchases"
+              : formatCurrency(dashboard.materialExpenses)}
+            note={dashboard.unpricedMaterialPurchases ? `${dashboard.unpricedMaterialPurchases} purchase${dashboard.unpricedMaterialPurchases === 1 ? "" : "s"} excluded: no stored price.` : undefined}
+          />
           <Metric label="Total labour cost" value={formatCurrency(dashboard.labourCost)} />
           <Metric label="Total project expenses" value={formatCurrency(dashboard.totalProjectExpenses)} />
           <Metric label="Total amount paid" value={formatCurrency(dashboard.totalAmountPaid)} />
@@ -635,8 +818,18 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <Metric label="Estimated budget" value={formatCurrency(projectSummary.totals.budget)} />
             <Metric label="Labour payable" value={formatCurrency(projectSummary.totals.labour)} />
-            <Metric label="Materials purchased" value={formatCurrency(projectSummary.totals.materials)} />
-            <Metric label="Actual project expense" value={formatCurrency(projectSummary.totals.total)} />
+            <Metric
+              label="Materials purchased"
+              value={projectSummary.totals.materials === null
+                ? projectSummary.purchases.length ? "Price not recorded" : "No purchases"
+                : formatCurrency(projectSummary.totals.materials)}
+              note={projectSummary.totals.unpricedMaterialPurchases ? `${projectSummary.totals.unpricedMaterialPurchases} purchase${projectSummary.totals.unpricedMaterialPurchases === 1 ? "" : "s"} excluded: no stored price.` : undefined}
+            />
+            <Metric
+              label="Actual project expense"
+              value={formatCurrency(projectSummary.totals.total)}
+              note={projectSummary.totals.unpricedMaterialPurchases ? "Excludes material purchases with no stored price." : undefined}
+            />
             <Metric label="Outstanding" value={formatCurrency(projectSummary.totals.outstanding)} />
           </div>
           <Card><CardContent className="p-5">
@@ -645,6 +838,7 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
             <p className="mt-3 text-xs text-muted-foreground">Budget remaining · {formatCurrency(projectSummary.totals.budget - projectSummary.totals.total)}</p>
           </CardContent></Card>
           <RecordsList title="Worker payable summary" resource="assignments" records={projectSummary.workers} onEdit={(item) => openForm("assignments", item)} onDelete={(item) => deactivate("assignments", item)} />
+          <RecordsList title="Material costs" resource="purchases" records={projectSummary.purchases} onEdit={(item) => openForm("purchases", item)} onDelete={(item) => deactivate("purchases", item)} />
           <RecordsList title="Recent work progress" resource="activity" records={projectSummary.activity.slice(0, 5)} onEdit={(item) => openForm("activity", item)} onDelete={(item) => deactivate("activity", item)} />
         </>
       )}
@@ -686,6 +880,24 @@ export function HouseholdManagementPage({ section = "overview", projectId, tab =
               <span>Page {meta.page} of {meta.totalPages} · {meta.total} records</span>
               <div className="flex gap-2"><Button variant="outline" size="sm" disabled={!meta.hasPrevPage} onClick={() => setPage((value) => value - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={!meta.hasNextPage} onClick={() => setPage((value) => value + 1)}>Next</Button></div>
             </div>}
+            {section === "materials" && (
+              <>
+                <RecordsList
+                  title="Purchase history · unit price and total cost"
+                  resource="purchases"
+                  records={purchaseRecords}
+                  onEdit={(item) => openForm("purchases", item)}
+                  onDelete={(item) => deactivate("purchases", item)}
+                  onRestore={(item) => restoreRecord("purchases", item)}
+                  inactive={showInactive}
+                  emptyAction={() => openForm("purchases")}
+                />
+                {purchaseMeta?.totalPages > 1 && <div className="flex items-center justify-between text-sm text-muted-foreground">
+                  <span>Purchase page {purchaseMeta.page} of {purchaseMeta.totalPages} · {purchaseMeta.total} records</span>
+                  <div className="flex gap-2"><Button variant="outline" size="sm" disabled={!purchaseMeta.hasPrevPage} onClick={() => setPurchasePage((value) => value - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={!purchaseMeta.hasNextPage} onClick={() => setPurchasePage((value) => value + 1)}>Next</Button></div>
+                </div>}
+              </>
+            )}
           </CardContent>
         </Card>
       )}

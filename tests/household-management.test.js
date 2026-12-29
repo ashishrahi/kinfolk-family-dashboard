@@ -6,13 +6,20 @@ import ProjectWorker from "@/models/ProjectWorker";
 import ProjectAttendance from "@/models/ProjectAttendance";
 import HouseholdMaterial from "@/models/HouseholdMaterial";
 import ProjectMaterial from "@/models/ProjectMaterial";
+import HouseholdExpense from "@/models/HouseholdExpense";
 import StaffPayment from "@/models/StaffPayment";
+import ProjectActivity from "@/models/ProjectActivity";
+import { fetchProjectAssignments } from "@/lib/household-api";
+import {
+  assignedStaffFromProjectAssignments, changeAttendanceProject, isStaffAssignedToProject,
+} from "@/lib/attendance-assignment";
 import * as familyAccess from "@/middleware/family-access";
 import {
   attendancePayableDays, calculateAttendancePayable, calculateHouseholdTotals,
-  create, createAttendanceBatch, expensePaymentStatus, getDashboard, update,
+  create, createAttendanceBatch, expensePaymentStatus, getDashboard, getProjectSummary, update,
 } from "@/modules/household/household.service";
 import { householdListQuerySchema, householdSchemas, normalizeMobile } from "@/modules/household/household.validation";
+import { calculatePurchaseTotal, purchaseTotalCost, summarizePurchaseCosts } from "@/lib/material-pricing";
 
 const familyId = "64a000000000000000000001";
 const projectId = "64a000000000000000000002";
@@ -24,6 +31,17 @@ afterEach(() => {
 
 function queryResult(value) {
   return { select: () => ({ lean: () => Promise.resolve(value) }) };
+}
+
+function chainResult(value) {
+  return {
+    select() { return this; },
+    session() { return this; },
+    populate() { return this; },
+    sort() { return this; },
+    limit() { return this; },
+    lean: () => Promise.resolve(value),
+  };
 }
 
 describe("household project and staff records", () => {
@@ -101,6 +119,42 @@ describe("household project and staff records", () => {
 });
 
 describe("attendance and wage accounting", () => {
+  it("limits attendance choices to active project assignments and clears staff on project change", () => {
+    const assigned = { _id: staffId, name: "Asha", status: "ACTIVE" };
+    const unassigned = { _id: "64a000000000000000000004", name: "Ravi", status: "ACTIVE" };
+    const eligible = assignedStaffFromProjectAssignments([
+      { status: "ACTIVE", projectId, staffId: assigned },
+      { status: "ACTIVE", staffId: unassigned, projectId: "another-project" },
+      { status: "INACTIVE", staffId: unassigned },
+      { status: "ACTIVE", staffId: { ...unassigned, status: "INACTIVE" } },
+    ], projectId);
+
+    expect(eligible).toEqual([assigned]);
+    expect(isStaffAssignedToProject(staffId, eligible)).toBe(true);
+    expect(isStaffAssignedToProject(unassigned._id, eligible)).toBe(false);
+    expect(changeAttendanceProject({ projectId, staffId }, "another-project"))
+      .toEqual({ projectId: "another-project", staffId: "" });
+  });
+
+  it("requests only active assignments scoped to the selected family and project", async () => {
+    const controller = new AbortController();
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      status: 200,
+      ok: true,
+      json: async () => ({ success: true, data: [] }),
+    });
+
+    await expect(fetchProjectAssignments(familyId, projectId, controller.signal)).resolves.toEqual([]);
+
+    const [url, options] = fetch.mock.calls[0];
+    const request = new URL(url, "http://localhost");
+    expect(request.pathname).toBe("/api/household/assignments");
+    expect(request.searchParams.get("familyId")).toBe(familyId);
+    expect(request.searchParams.get("projectId")).toBe(projectId);
+    expect(request.searchParams.get("status")).toBe("ACTIVE");
+    expect(options).toMatchObject({ credentials: "same-origin", signal: controller.signal });
+  });
+
   it("calculates present, half-day, absent, and leave payables", () => {
     expect(attendancePayableDays("PRESENT")).toBe(1);
     expect(attendancePayableDays("HALF_DAY")).toBe(0.5);
@@ -138,6 +192,21 @@ describe("attendance and wage accounting", () => {
     });
     expect(saved.dailyFeeSnapshot).toBe(775);
     expect(saved.date.toISOString()).toBe("2026-03-01T00:00:00.000Z");
+  });
+
+  it("rejects attendance creation when the worker is not actively assigned to the project", async () => {
+    vi.spyOn(familyAccess, "requireFamilyMembership").mockResolvedValue({ membership: { role: "MEMBER" } });
+    vi.spyOn(HouseholdProject, "findOne").mockReturnValue(queryResult({ _id: projectId }));
+    vi.spyOn(HouseholdStaff, "findOne").mockReturnValue(queryResult({ _id: staffId }));
+    vi.spyOn(HouseholdStaff, "exists").mockResolvedValue(true);
+    const assignmentCheck = vi.spyOn(ProjectWorker, "exists").mockResolvedValue(false);
+
+    await expect(create("attendance", staffId, familyId, {
+      projectId, staffId, date: new Date("2026-03-01"), status: "PRESENT",
+    })).rejects.toMatchObject({ code: "WORKER_NOT_ASSIGNED" });
+    expect(assignmentCheck).toHaveBeenCalledWith({
+      familyId, projectId, staffId, status: "ACTIVE", isActive: { $ne: false },
+    });
   });
 
   it("rejects an attendance entry already present in the database", async () => {
@@ -203,6 +272,115 @@ describe("attendance and wage accounting", () => {
 });
 
 describe("materials, expenses, and project reports", () => {
+  it("calculates purchase totals without treating missing or invalid values as zero", () => {
+    expect(calculatePurchaseTotal(2.5, 12.35)).toBe(30.88);
+    expect(calculatePurchaseTotal(4, 0)).toBe(0);
+    expect(calculatePurchaseTotal("", 10)).toBeNull();
+    expect(calculatePurchaseTotal(0, 10)).toBeNull();
+    expect(calculatePurchaseTotal(2, -1)).toBeNull();
+    expect(purchaseTotalCost({ quantityPurchased: 2, purchasePrice: 10 })).toBe(20);
+    expect(purchaseTotalCost({ quantityPurchased: 2, purchasePrice: 10, totalAmount: 19 })).toBe(20);
+    expect(purchaseTotalCost({ totalAmount: 0 })).toBe(0);
+    expect(purchaseTotalCost({ quantityPurchased: 2 })).toBeNull();
+    expect(summarizePurchaseCosts([
+      { quantityPurchased: 2, purchasePrice: 10 },
+      { quantityPurchased: 3 },
+    ])).toEqual({ total: 20, pricedPurchases: 1, unpricedPurchases: 1 });
+  });
+
+  it("validates non-negative unit price and positive quantity, including an actual zero price", () => {
+    const base = { projectId, materialId: staffId, quantityPurchased: 2, purchaseDate: "2026-03-01" };
+    expect(householdSchemas.purchases.create.safeParse({ ...base, purchasePrice: 0 }).success).toBe(true);
+    expect(householdSchemas.purchases.create.safeParse({ ...base, purchasePrice: -0.01 }).success).toBe(false);
+    expect(householdSchemas.purchases.create.safeParse({ ...base, quantityPurchased: 0, purchasePrice: 10 }).success).toBe(false);
+    expect(householdSchemas.purchases.create.safeParse({ ...base, purchasePrice: undefined }).success).toBe(false);
+  });
+
+  it("persists calculated purchase totals on create and recalculates them on edit", async () => {
+    vi.spyOn(familyAccess, "requireFamilyMembership").mockResolvedValue({ membership: { role: "MEMBER" } });
+    vi.spyOn(HouseholdProject, "findOne").mockReturnValue(chainResult({ _id: projectId }));
+    vi.spyOn(HouseholdMaterial, "findOne").mockReturnValue(chainResult({ _id: staffId, tracksStock: false }));
+    const session = {
+      withTransaction: vi.fn(async (callback) => callback()),
+      endSession: vi.fn(),
+    };
+    vi.spyOn(mongoose, "startSession").mockResolvedValue(session);
+    const saved = { _id: "64a000000000000000000010", familyId, projectId, materialId: staffId };
+    const createPurchase = vi.spyOn(ProjectMaterial, "create").mockImplementation(async (records) => [{
+      toObject: () => ({ ...records[0], _id: saved._id }),
+    }]);
+    const values = {
+      projectId, materialId: staffId, quantityPurchased: 2.5, purchasePrice: 12.35,
+      purchaseDate: new Date("2026-03-01"), quantityUsed: 0,
+    };
+    await expect(create("purchases", staffId, familyId, values)).resolves.toMatchObject({ totalAmount: 30.88 });
+    expect(createPurchase.mock.calls[0][0][0]).toMatchObject({ purchasePrice: 12.35, totalAmount: 30.88 });
+
+    vi.spyOn(ProjectMaterial, "findOne").mockReturnValue(chainResult({
+      ...values, _id: saved._id, familyId, totalAmount: 30.88, paidAmount: 0, isActive: true,
+    }));
+    const updatePurchase = vi.spyOn(ProjectMaterial, "findOneAndUpdate").mockReturnValue(chainResult({
+      ...values, _id: saved._id, familyId, quantityPurchased: 3, purchasePrice: 14, totalAmount: 42, paidAmount: 0,
+    }));
+    await expect(update("purchases", staffId, familyId, saved._id, {
+      quantityPurchased: 3, purchasePrice: 14,
+    })).resolves.toMatchObject({ totalAmount: 42 });
+    expect(updatePurchase.mock.calls[0][1].$set).toMatchObject({
+      quantityPurchased: 3, purchasePrice: 14, totalAmount: 42,
+    });
+  });
+
+  it("preserves legacy purchases with missing price instead of storing a zero total", async () => {
+    vi.spyOn(familyAccess, "requireFamilyMembership").mockResolvedValue({ membership: { role: "MEMBER" } });
+    vi.spyOn(HouseholdProject, "findOne").mockReturnValue(chainResult({ _id: projectId }));
+    vi.spyOn(HouseholdMaterial, "findOne").mockReturnValue(chainResult({ _id: staffId, tracksStock: false }));
+    vi.spyOn(ProjectMaterial, "findOne").mockReturnValue(chainResult({
+      _id: "64a000000000000000000011", familyId, projectId, materialId: staffId,
+      quantityPurchased: 2, quantityUsed: 0, paidAmount: 0, isActive: true,
+    }));
+    const session = {
+      withTransaction: vi.fn(async (callback) => callback()),
+      endSession: vi.fn(),
+    };
+    vi.spyOn(mongoose, "startSession").mockResolvedValue(session);
+    const updatePurchase = vi.spyOn(ProjectMaterial, "findOneAndUpdate").mockReturnValue(chainResult({ vendor: "Shop" }));
+
+    await update("purchases", staffId, familyId, "64a000000000000000000011", { vendor: "Shop" });
+    expect(updatePurchase.mock.calls[0][1].$set).not.toHaveProperty("totalAmount");
+    expect(purchaseTotalCost({ quantityPurchased: 2 })).toBeNull();
+    await expect(update("purchases", staffId, familyId, "64a000000000000000000011", {
+      quantityPurchased: 3,
+    })).rejects.toMatchObject({ code: "INVALID_PURCHASE_PRICE" });
+  });
+
+  it("includes each purchase once in project expenses and excludes duplicate material ledger rows", async () => {
+    vi.spyOn(familyAccess, "requireFamilyMembership").mockResolvedValue({ membership: { role: "MEMBER" } });
+    vi.spyOn(HouseholdProject, "findOne").mockReturnValue(chainResult({
+      _id: projectId, estimatedBudget: 500, name: "Kitchen",
+    }));
+    vi.spyOn(ProjectWorker, "find").mockReturnValue(chainResult([]));
+    vi.spyOn(ProjectAttendance, "find").mockReturnValue(chainResult([]));
+    vi.spyOn(ProjectMaterial, "find").mockReturnValue(chainResult([
+      { quantityPurchased: 2, purchasePrice: 10, totalAmount: 20, paidAmount: 5 },
+      { quantityPurchased: 3, paidAmount: 0 },
+    ]));
+    vi.spyOn(HouseholdExpense, "find").mockReturnValue(chainResult([
+      { category: "MATERIALS", amount: 20, paidAmount: 10 },
+      { category: "TRANSPORTATION", amount: 30, paidAmount: 0 },
+    ]));
+    vi.spyOn(StaffPayment, "find").mockReturnValue(chainResult([]));
+    vi.spyOn(ProjectActivity, "find").mockReturnValue(chainResult([]));
+
+    const summary = await getProjectSummary(staffId, familyId, projectId);
+    expect(summary.totals).toMatchObject({
+      materials: 20,
+      expenses: 30,
+      total: 50,
+      unpricedMaterialPurchases: 1,
+    });
+    expect(summary.purchases).toHaveLength(2);
+  });
+
   it("rejects material usage above a purchase and negative stock", async () => {
     expect(householdSchemas.purchases.create.safeParse({
       projectId, materialId: staffId, quantityPurchased: 2, quantityUsed: 3,

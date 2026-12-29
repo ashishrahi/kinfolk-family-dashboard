@@ -102,6 +102,13 @@ const purchase = purchaseFields.refine((value) => value.quantityUsed <= value.qu
   path: ["purchasePrice"],
   message: "Purchase total cannot exceed 100000000",
 });
+const purchaseUpdate = updateSchema(purchaseFields).refine((value) => (
+  value.quantityPurchased === undefined || value.quantityUsed === undefined
+    || value.quantityUsed <= value.quantityPurchased
+), {
+  path: ["quantityUsed"],
+  message: "Quantity used cannot exceed quantity purchased",
+});
 const expenseFields = z.object({
   projectId: objectIdSchema,
   category: z.enum(["LABOUR", "MATERIALS", "TRANSPORTATION", "EQUIPMENT", "CONTRACTOR", "OTHER"]),
@@ -143,7 +150,7 @@ export const householdSchemas = {
   assignments: { create: assignment, update: updateSchema(assignment) },
   attendance: { create: attendance, update: updateSchema(attendanceFields) },
   materials: { create: material, update: updateSchema(material) },
-  purchases: { create: purchase, update: updateSchema(purchaseFields) },
+  purchases: { create: purchase, update: purchaseUpdate },
   expenses: { create: expense, update: updateSchema(expenseFields) },
   payments: { create: payment, update: updateSchema(payment) },
   activity: { create: activity, update: updateSchema(activity) },

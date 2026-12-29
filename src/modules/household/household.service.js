@@ -13,11 +13,12 @@ import { requireRole } from "@/middleware/authorize";
 import { requireFamilyMembership } from "@/middleware/family-access";
 import { householdSchemas, normalizeMobile } from "@/modules/household/household.validation";
 import { parseObjectId, paginationMeta } from "@/utils/pagination";
+import { calculatePurchaseTotal, summarizePurchaseCosts } from "@/lib/material-pricing";
 
 const resources = {
   projects: { model: HouseholdProject, search: ["name", "category", "location"], date: "startDate", populate: [] },
   staff: { model: HouseholdStaff, search: ["name", "mobileNumber", "skill"], date: "joiningDate", populate: [] },
-  assignments: { model: ProjectWorker, search: ["role"], date: "assignmentDate", populate: [["projectId", "name"], ["staffId", "name mobileNumber skill"]] },
+  assignments: { model: ProjectWorker, search: ["role"], date: "assignmentDate", populate: [["projectId", "name"], ["staffId", "name mobileNumber skill status isActive"]] },
   attendance: { model: ProjectAttendance, search: ["notes"], date: "date", populate: [["projectId", "name"], ["staffId", "name mobileNumber"]] },
   materials: { model: HouseholdMaterial, search: ["name", "category"], date: "createdAt", populate: [] },
   purchases: { model: ProjectMaterial, search: ["vendor", "receiptReference"], date: "purchaseDate", populate: [["projectId", "name"], ["materialId", "name unit category"]] },
@@ -174,7 +175,7 @@ function prepareValues(name, values, familyId, userId) {
     return {
       ...values,
       familyId,
-      totalAmount: Math.round(values.quantityPurchased * values.purchasePrice * 100) / 100,
+      totalAmount: calculatePurchaseTotal(values.quantityPurchased, values.purchasePrice),
     };
   }
   if (name === "expenses") {
@@ -257,7 +258,11 @@ async function createPurchase(values, familyId) {
     if (material.tracksStock) {
       await changeStock(material._id, familyId, values.quantityPurchased - values.quantityUsed, session);
     }
-    const totalAmount = Math.round(values.quantityPurchased * values.purchasePrice * 100) / 100;
+    const totalAmount = calculatePurchaseTotal(values.quantityPurchased, values.purchasePrice);
+    if (totalAmount === null) throw new ApiError(400, "A valid quantity and unit price are required", "INVALID_PURCHASE_PRICE");
+    if (totalAmount > 100000000) {
+      throw new ApiError(400, "Purchase total cannot exceed 100000000", "INVALID_PURCHASE_TOTAL");
+    }
     const paidAmount = values.paidAmount || 0;
     if (paidAmount > totalAmount) throw new ApiError(400, "Paid amount cannot exceed purchase total", "INVALID_PAID_AMOUNT");
     const [record] = await ProjectMaterial.create([{
@@ -280,10 +285,20 @@ async function updatePurchase(existing, values, familyId) {
     if (next.quantityUsed > next.quantityPurchased) {
       throw new ApiError(400, "Quantity used cannot exceed quantity purchased", "INVALID_USAGE");
     }
-    const totalAmount = Math.round(next.quantityPurchased * next.purchasePrice * 100) / 100;
-    if (totalAmount > 100000000) throw new ApiError(400, "Purchase total cannot exceed 100000000", "INVALID_PURCHASE_TOTAL");
+    const calculatedTotal = calculatePurchaseTotal(next.quantityPurchased, next.purchasePrice);
+    if (calculatedTotal === null && Number(next.quantityPurchased) !== Number(existing.quantityPurchased)) {
+      throw new ApiError(400, "A unit price is required to change purchased quantity", "INVALID_PURCHASE_PRICE");
+    }
+    const totalAmount = calculatedTotal ?? (
+      Number.isFinite(existing.totalAmount) && existing.totalAmount >= 0 ? existing.totalAmount : null
+    );
+    if (totalAmount !== null && totalAmount > 100000000) {
+      throw new ApiError(400, "Purchase total cannot exceed 100000000", "INVALID_PURCHASE_TOTAL");
+    }
     const paidAmount = next.paidAmount || 0;
-    if (paidAmount > totalAmount) throw new ApiError(400, "Paid amount cannot exceed purchase total", "INVALID_PAID_AMOUNT");
+    if (totalAmount !== null && paidAmount > totalAmount) {
+      throw new ApiError(400, "Paid amount cannot exceed purchase total", "INVALID_PAID_AMOUNT");
+    }
     const material = await HouseholdMaterial.findOne({
       _id: existing.materialId, familyId, isActive: { $ne: false },
     }).session(session).lean();
@@ -296,8 +311,10 @@ async function updatePurchase(existing, values, familyId) {
     return ProjectMaterial.findOneAndUpdate(
       { _id: existing._id, familyId, isActive: { $ne: false } },
       { $set: {
-        ...values, totalAmount, paidAmount,
-        paymentStatus: expensePaymentStatus(totalAmount, paidAmount),
+        ...values,
+        ...(totalAmount !== null ? { totalAmount } : {}),
+        paidAmount,
+        ...(totalAmount !== null ? { paymentStatus: expensePaymentStatus(totalAmount, paidAmount) } : {}),
       } },
       { new: true, runValidators: true, session, strict: "throw" },
     ).lean();
@@ -641,7 +658,29 @@ export async function getDashboard(userId, familyIdValue, { from, to, projectId 
     }),
     ProjectMaterial.aggregate([
       { $match: purchaseMatch },
-      { $group: { _id: null, total: { $sum: "$totalAmount" }, paid: { $sum: "$paidAmount" }, count: { $sum: 1 } } },
+      {
+        $project: {
+          total: {
+            $ifNull: [{
+              $cond: [
+                { $and: [{ $isNumber: "$quantityPurchased" }, { $gt: ["$quantityPurchased", 0] }, { $isNumber: "$purchasePrice" }, { $gte: ["$purchasePrice", 0] }] },
+                { $round: [{ $multiply: ["$quantityPurchased", "$purchasePrice"] }, 2] },
+                null,
+              ],
+            }, "$totalAmount"],
+          },
+          paidAmount: { $ifNull: ["$paidAmount", 0] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: "$total" },
+          paid: { $sum: "$paidAmount" },
+          count: { $sum: 1 },
+          unpriced: { $sum: { $cond: [{ $eq: ["$total", null] }, 1, 0] } },
+        },
+      },
     ]),
     HouseholdExpense.aggregate([
       { $match: { ...expenseMatch, category: { $nin: ["MATERIALS"] } } },
@@ -664,6 +703,7 @@ export async function getDashboard(userId, familyIdValue, { from, to, projectId 
   const statusCount = (status) => projectStatuses.find((row) => row._id === status)?.count || 0;
   const wageTotal = calculateAttendancePayable(attendanceRows);
   const purchaseTotal = purchaseTotals[0]?.total || 0;
+  const unpricedMaterialPurchases = purchaseTotals[0]?.unpriced || 0;
   const materialPaid = purchaseTotals[0]?.paid || 0;
   const expensesTotal = paidExpenseTotals[0]?.total || 0;
   const staffPaid = paymentTotals[0]?.total || 0;
@@ -680,7 +720,10 @@ export async function getDashboard(userId, familyIdValue, { from, to, projectId 
     completedProjects: statusCount("COMPLETED"),
     totalWorkers: totalWorkers.length,
     todaysAttendance: todayAttendance,
-    materialExpenses: totals.materials,
+    materialExpenses: !purchaseTotals[0]?.count || unpricedMaterialPurchases === purchaseTotals[0].count
+      ? null : totals.materials,
+    materialPurchases: purchaseTotals[0]?.count || 0,
+    unpricedMaterialPurchases,
     labourCost: totals.labour,
     totalProjectExpenses: totals.totalProjectExpenses,
     totalAmountPaid: totals.totalAmountPaid,
@@ -701,7 +744,10 @@ export async function getProjectSummary(userId, familyIdValue, projectIdValue, {
   const [workers, attendance, purchases, expenses, payments, activity] = await Promise.all([
     ProjectWorker.find(query).populate({ path: "staffId", select: "name skill mobileNumber", match: { familyId } }).lean(),
     ProjectAttendance.find({ ...query, ...dateScope("date", from, to) }).populate({ path: "staffId", select: "name", match: { familyId } }).sort({ date: -1 }).lean(),
-    ProjectMaterial.find({ ...query, ...dateScope("purchaseDate", from, to) }).populate({ path: "materialId", select: "name unit", match: { familyId } }).sort({ purchaseDate: -1 }).lean(),
+    ProjectMaterial.find({ ...query, ...dateScope("purchaseDate", from, to) })
+      .populate({ path: "materialId", select: "name unit", match: { familyId } })
+      .populate({ path: "projectId", select: "name", match: { familyId } })
+      .sort({ purchaseDate: -1 }).lean(),
     HouseholdExpense.find({ ...query, ...dateScope("date", from, to) }).sort({ date: -1 }).lean(),
     StaffPayment.find({ ...query, ...dateScope("paymentDate", from, to) }).populate({ path: "staffId", select: "name", match: { familyId } }).sort({ paymentDate: -1 }).lean(),
     ProjectActivity.find(query).sort({ date: -1 }).limit(50).lean(),
@@ -715,8 +761,9 @@ export async function getProjectSummary(userId, familyIdValue, projectIdValue, {
     return { ...worker, attendanceCount: records.length, payable, paid, outstanding: Math.max(0, payable - paid) };
   });
   const wageTotal = workerSummaries.reduce((sum, worker) => sum + worker.payable, 0);
-  const purchaseTotal = purchases.reduce((sum, item) => sum + item.totalAmount, 0);
-  const materialPaid = purchases.reduce((sum, item) => sum + item.paidAmount, 0);
+  const purchaseCosts = summarizePurchaseCosts(purchases);
+  const purchaseTotal = purchaseCosts.total;
+  const materialPaid = purchases.reduce((sum, item) => sum + (item.paidAmount || 0), 0);
   const expenseTotal = expenses.filter((item) => item.category !== "MATERIALS").reduce((sum, item) => sum + item.amount, 0);
   const staffPaid = payments.reduce((sum, payment) => sum + payment.amount, 0);
   const expensePaid = expenses.filter((item) => item.category !== "MATERIALS").reduce((sum, item) => sum + item.paidAmount, 0);
@@ -736,12 +783,13 @@ export async function getProjectSummary(userId, familyIdValue, projectIdValue, {
     totals: {
       budget: project.estimatedBudget,
       labour: totals.labour,
-      materials: totals.materials,
+      materials: !purchases.length || !purchaseCosts.pricedPurchases ? null : totals.materials,
       expenses: totals.expenses,
       total: totals.totalProjectExpenses,
       paid: totals.totalAmountPaid,
       outstanding: totals.outstandingAmount,
       progress: latestProgress,
+      unpricedMaterialPurchases: purchaseCosts.unpricedPurchases,
     },
   };
 }
