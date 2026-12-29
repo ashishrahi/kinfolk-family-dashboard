@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { redirectToLogin } from "@/lib/auth-client";
+import { notifyToast } from "@/lib/toast-events";
 
 export function WorkspaceSessionGuard({ children }) {
   const [verificationError, setVerificationError] = useState(false);
@@ -26,6 +27,7 @@ export function WorkspaceSessionGuard({ children }) {
     } catch {
       document.documentElement.style.visibility = "";
       setVerificationError(true);
+      notifyToast("error", "Session verification failed", "Your workspace is hidden until your session can be confirmed.");
     }
   }, []);
 

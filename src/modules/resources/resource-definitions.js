@@ -38,6 +38,7 @@ const definitions = {
   guests: {
     model: Guest,
     schemas: resourceSchemas.guests,
+    statusCounts: { field: "rsvpStatus", values: RSVP_STATUSES },
     searchFields: ["name", "phone", "email", "group"],
     sortFields: ["createdAt", "name", "rsvpStatus", "numberOfAttendees"],
     dateField: "createdAt",

@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowUpRight, CalendarDays, Check, CheckCircle2, Clock3, MapPin,
-  Plus, ShoppingBasket, Sparkles, UsersRound, WalletCards,
+  Plus, ShoppingBasket, Sparkles, UsersRound, WalletCards, CloudSun, RefreshCw,
 } from "lucide-react";
 import { AddRecordDialog } from "@/components/shared/add-record-dialog";
 import { RecordActions } from "@/components/shared/record-actions";
@@ -25,6 +25,8 @@ import {
 } from "@/lib/family-api";
 import { RecordDetails } from "@/components/shared/record-details";
 import { useFamily } from "@/components/layout/family-context";
+import { notifyToast } from "@/lib/toast-events";
+import { formatLocalDashboardDate, greetingForHour } from "@/lib/dashboard-time";
 
 const quickActions = [
   { label: "Add family member", key: "members", icon: UsersRound, color: "bg-rose-50 text-rose-700" },
@@ -52,7 +54,31 @@ export function DashboardPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [actionError, setActionError] = useState(null);
-  const [successMessage, setSuccessMessage] = useState("");
+  const [localTime, setLocalTime] = useState(null);
+  const [weather, setWeather] = useState({ status: "loading" });
+  const [weatherReload, setWeatherReload] = useState(0);
+
+  useEffect(() => {
+    const updateTime = () => setLocalTime(new Date());
+    updateTime();
+    const intervalId = window.setInterval(updateTime, 30_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setWeather({ status: "loading" });
+    fetch("/api/weather", { credentials: "same-origin", signal: controller.signal, cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.message || "Weather is temporarily unavailable.");
+        if (!controller.signal.aborted) setWeather(result.data);
+      })
+      .catch((requestError) => {
+        if (!controller.signal.aborted) setWeather({ status: "error", message: requestError.message });
+      });
+    return () => controller.abort();
+  }, [weatherReload]);
 
   useEffect(() => {
     if (familyLoading) return undefined;
@@ -122,6 +148,9 @@ export function DashboardPage() {
     }
     if (key === "tasks") setDashboardData((current) => ({ ...current, tasks: [item, ...current.tasks] }));
     if (key === "shopping") setDashboardData((current) => ({ ...current, shopping: [item, ...current.shopping] }));
+    setReloadKey((current) => current + 1);
+    const noun = workspaceConfig[targetWorkspace].noun;
+    notifyToast("success", `${noun[0].toUpperCase()}${noun.slice(1)} created successfully.`);
   }
 
   async function toggleTask(id) {
@@ -135,6 +164,8 @@ export function DashboardPage() {
         ...current,
         tasks: current.tasks.map((item) => item.id === id ? updated : item),
       }));
+      setReloadKey((current) => current + 1);
+      notifyToast("success", "Task updated successfully.");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -191,6 +222,8 @@ export function DashboardPage() {
         : event));
     }
     setActiveRecord(updated);
+    setReloadKey((current) => current + 1);
+    notifyToast("success", `${workspaceConfig[activeWorkspace].noun[0].toUpperCase()}${workspaceConfig[activeWorkspace].noun.slice(1)} updated successfully.`);
     return updated;
   }
 
@@ -207,7 +240,8 @@ export function DashboardPage() {
         [collection]: current[collection].filter((item) => item.id !== id),
       }));
       if (activeWorkspace === "events") setEventOptions((current) => current.filter((event) => event.id !== id));
-      setSuccessMessage("Record moved to inactive.");
+      setReloadKey((current) => current + 1);
+      notifyToast("success", `${workspaceConfig[activeWorkspace].noun[0].toUpperCase()}${workspaceConfig[activeWorkspace].noun.slice(1)} deactivated successfully.`);
       setDeleteOpen(false);
       setActiveRecord(null);
     } catch (requestError) {
@@ -224,14 +258,20 @@ export function DashboardPage() {
   return (
     <>
       {error && <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><span>{error}</span><div className="flex gap-3"><Link href="/login" className="font-medium underline underline-offset-2">Sign in</Link><button type="button" className="font-medium underline underline-offset-2" onClick={() => setReloadKey((key) => key + 1)}>Retry</button></div></div>}
-      {successMessage && <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{successMessage}</p>}
       <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="mb-2 text-xs font-medium tracking-[0.01em] text-primary">{formatDate(new Date(), { weekday: "long", year: "numeric", month: "long", day: "numeric" })}</p>
-          <h1 className="text-[27px] font-semibold leading-tight tracking-[-0.035em] sm:text-[32px]">Good morning{user?.name ? `, ${user.name.split(" ")[0]}` : ""} <span aria-hidden="true">☀️</span></h1>
+          <p className="mb-2 min-h-4 text-xs font-medium tracking-[0.01em] text-primary" aria-live="polite">
+            {localTime ? formatLocalDashboardDate(localTime) : ""}
+          </p>
+          <h1 className="text-[27px] font-semibold leading-tight tracking-[-0.035em] sm:text-[32px]">
+            {localTime ? greetingForHour(localTime.getHours()) : "Welcome"}{user?.name ? `, ${user.name.split(" ")[0]}` : ""}
+          </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">Here’s what’s happening with your family this week.</p>
         </div>
-        <Link href="/events/planning"><Button variant="outline"><Sparkles className="h-4 w-4 text-primary" />Plan a celebration<ArrowUpRight className="h-4 w-4 text-muted-foreground" /></Button></Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <WeatherSummary weather={weather} onRetry={() => setWeatherReload((value) => value + 1)} />
+          <Link href="/events/planning"><Button variant="outline"><Sparkles className="h-4 w-4 text-primary" />Plan a celebration<ArrowUpRight className="h-4 w-4 text-muted-foreground" /></Button></Link>
+        </div>
       </div>
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -339,7 +379,7 @@ export function DashboardPage() {
             <CardContent className="flex gap-3 p-4">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-amber-700"><WalletCards className="h-4 w-4" /></span>
               <div className="min-w-0 flex-1"><p className="text-sm font-semibold">{featuredEvent ? `${featuredEvent.title} budget` : "Event budget"}</p><p className="mt-1 text-xs text-muted-foreground">{formatCurrency(featuredSpend)} of {formatCurrency(featuredBudget)} planned</p><Progress value={featuredBudget > 0 ? Math.min((featuredSpend / featuredBudget) * 100, 100) : 0} className="mt-3 h-1.5 bg-white" /></div>
-              <Link href="/events/budget" aria-label="View event budget" className="pt-1 text-muted-foreground hover:text-foreground"><ArrowUpRight className="h-4 w-4" /></Link>
+              <Link href="/events/budget" aria-label="View event budget" title="View event budget" className="pt-1 text-muted-foreground hover:text-foreground"><ArrowUpRight className="h-4 w-4" /></Link>
             </CardContent>
           </Card>
         </div>
@@ -407,5 +447,31 @@ function MetricCard({ title, value, note, icon: Icon, tone }) {
         <div className="mt-3 flex items-baseline gap-2"><p className="text-[26px] font-semibold tracking-[-0.025em]">{value}</p><p className="truncate text-xs text-muted-foreground">{note}</p></div>
       </CardContent>
     </Card>
+  );
+}
+
+function WeatherSummary({ weather, onRetry }) {
+  return (
+    <div className="flex min-h-10 items-center gap-2 rounded-lg border bg-white px-3 py-2 text-xs" aria-live="polite">
+      <CloudSun aria-hidden="true" className="h-4 w-4 shrink-0 text-amber-600" />
+      {weather.status === "loading" && <span role="status" className="text-muted-foreground">Loading weather…</span>}
+      {weather.status === "available" && (
+        <span className="text-foreground">
+          <span className="font-medium">{weather.temperatureC}°C · {weather.condition}</span>
+          <span className="ml-1 text-muted-foreground">· {weather.location}</span>
+        </span>
+      )}
+      {weather.status === "unavailable" && (
+        <span className="text-muted-foreground">Weather location not configured</span>
+      )}
+      {weather.status === "error" && (
+        <>
+          <span className="text-muted-foreground">Weather unavailable</span>
+          <button type="button" onClick={onRetry} aria-label="Retry weather loading" title="Retry weather loading" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
+        </>
+      )}
+    </div>
   );
 }

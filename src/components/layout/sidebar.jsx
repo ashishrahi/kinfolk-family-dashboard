@@ -6,7 +6,8 @@ import { useEffect, useState } from "react";
 import {
   BellRing, CalendarDays, CheckSquare2, ChevronDown, ChevronRight, CircleHelp,
   Clock3, Heart, LayoutDashboard, ListChecks, Settings2, ShoppingBasket,
-  Sparkles, Store, UsersRound, WalletCards,
+  Sparkles, Store, UsersRound, WalletCards, Briefcase, Boxes, ChartColumn,
+  ClipboardCheck, House, Wrench, PanelLeftClose, PanelLeftOpen, X,
 } from "lucide-react";
 import { cn, initials } from "@/lib/utils";
 import { Separator } from "@/components/ui/separator";
@@ -26,6 +27,15 @@ const eventLinks = [
   ["Checklist", "/events/checklist", ListChecks],
   ["Event Schedule", "/events/schedule", Clock3],
 ];
+const householdLinks = [
+  ["Overview", "/household", House],
+  ["Work Projects", "/household/projects", Briefcase],
+  ["Staff Members", "/household/staff", UsersRound],
+  ["Attendance", "/household/attendance", ClipboardCheck],
+  ["Materials & Inventory", "/household/materials", Boxes],
+  ["Expenses & Payments", "/household/expenses", WalletCards],
+  ["Reports", "/household/reports", ChartColumn],
+];
 const secondaryLinks = [
   { label: "Tasks", href: "/tasks", icon: CheckSquare2 },
   { label: "Shopping List", href: "/shopping", icon: ShoppingBasket },
@@ -40,6 +50,7 @@ function NavLink({ item, pathname, onNavigate, nested = false, collapsed = false
     <Link
       href={item.href}
       onClick={onNavigate}
+      aria-label={collapsed ? item.label : undefined}
       aria-current={active ? "page" : undefined}
       className={cn(
         "group flex min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
@@ -49,8 +60,7 @@ function NavLink({ item, pathname, onNavigate, nested = false, collapsed = false
         active ? "bg-white/12 text-white" : "text-emerald-50/70 hover:bg-white/8 hover:text-white",
       )}
     >
-      {Icon && (!nested || collapsed) && <Icon className={cn("h-[18px] w-[18px] shrink-0", active ? "text-emerald-200" : "text-emerald-100/55")} strokeWidth={1.8} />}
-      {nested && !collapsed && <span className={cn("h-1 w-1 rounded-full", active ? "bg-emerald-200" : "bg-white/25")} />}
+      {Icon && <Icon className={cn(nested ? "h-4 w-4" : "h-[18px] w-[18px]", "shrink-0", active ? "text-emerald-200" : "text-emerald-100/55")} strokeWidth={1.8} />}
       {!collapsed && <span>{item.label}</span>}
     </Link>
   );
@@ -68,11 +78,13 @@ function NavLink({ item, pathname, onNavigate, nested = false, collapsed = false
   );
 }
 
-export function Sidebar({ onNavigate, collapsed = false }) {
+export function Sidebar({ onNavigate, collapsed = false, onToggleCollapse, mobile = false }) {
   const pathname = usePathname();
   const [eventsOpen, setEventsOpen] = useState(pathname.startsWith("/events"));
+  const [householdOpen, setHouseholdOpen] = useState(pathname.startsWith("/household"));
   useEffect(() => {
     if (pathname.startsWith("/events")) setEventsOpen(true);
+    if (pathname.startsWith("/household")) setHouseholdOpen(true);
   }, [pathname]);
   const { families, family, user, loading: familyLoading, error: familyError, setFamilyId } = useFamily();
   const familyLabel = family?.name || (familyLoading ? "Loading family…" : familyError || "No family selected");
@@ -93,16 +105,56 @@ export function Sidebar({ onNavigate, collapsed = false }) {
       {!collapsed && <><span className="flex-1 text-left">Family Events</span>{eventsOpen ? <ChevronDown className="h-4 w-4 text-emerald-100/50" /> : <ChevronRight className="h-4 w-4 text-emerald-100/50" />}</>}
     </button>
   );
+  const householdButton = (
+    <button
+      type="button"
+      onClick={() => setHouseholdOpen((open) => !open)}
+      aria-expanded={householdOpen}
+      aria-controls="household-management-submenu"
+      aria-label={collapsed ? "Household Management" : undefined}
+      className={cn(
+        "flex min-h-10 w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200",
+        collapsed && "justify-center px-0",
+        pathname.startsWith("/household") ? "text-white" : "text-emerald-50/70 hover:bg-white/8 hover:text-white",
+      )}
+    >
+      <Wrench className="h-[18px] w-[18px] shrink-0 text-emerald-100/55" strokeWidth={1.8} />
+      {!collapsed && <><span className="flex-1 text-left">Household Management</span>{householdOpen ? <ChevronDown className="h-4 w-4 text-emerald-100/50" /> : <ChevronRight className="h-4 w-4 text-emerald-100/50" />}</>}
+    </button>
+  );
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#183d35] text-white">
       <TooltipProvider delayDuration={150}>
-        <Link href="/dashboard" onClick={onNavigate} aria-label="Kinfolk dashboard" className={cn("flex h-[76px] shrink-0 items-center gap-3 px-6", collapsed && "justify-center px-0")}>
+      <div className={cn("flex h-[76px] shrink-0 items-center gap-2 px-4", collapsed && "justify-center gap-1 px-1")}>
+      <Link href="/dashboard" onClick={onNavigate} aria-label="Kinfolk dashboard" className={cn("flex min-w-0 flex-1 items-center gap-3", collapsed && "flex-none justify-center")}>
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100/15 text-emerald-100">
             <Heart className="h-[19px] w-[19px]" strokeWidth={1.8} />
           </span>
           {!collapsed && <span className="text-[19px] font-semibold tracking-[-0.035em]">kinfolk<span className="text-emerald-200">.</span></span>}
         </Link>
+      {mobile ? (
+        <button type="button" onClick={onNavigate} aria-label="Close navigation" title="Close navigation" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-emerald-100/70 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200">
+          <X className="h-5 w-5" />
+        </button>
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-controls="desktop-sidebar"
+              aria-expanded={!collapsed}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-emerald-100/70 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200"
+            >
+              {collapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" /> : <PanelLeftClose className="h-[18px] w-[18px]" />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="right">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</TooltipContent>
+        </Tooltip>
+      )}
+      </div>
         <div className={cn("shrink-0 px-4 pb-5", collapsed && "px-3")}>
           {collapsed ? (
             <Tooltip>
@@ -135,6 +187,10 @@ export function Sidebar({ onNavigate, collapsed = false }) {
           <div>
             {collapsed ? <Tooltip><TooltipTrigger asChild>{eventsButton}</TooltipTrigger><TooltipContent side="right">Family Events</TooltipContent></Tooltip> : eventsButton}
             {eventsOpen && <div id="family-event-submenu" className={cn("mt-1 space-y-0.5", !collapsed && "border-l border-white/10 pl-1")}>{eventLinks.map(([label, href, icon]) => <NavLink key={href} item={{ label, href, icon }} pathname={pathname} onNavigate={onNavigate} nested collapsed={collapsed} />)}</div>}
+          </div>
+          <div>
+            {collapsed ? <Tooltip><TooltipTrigger asChild>{householdButton}</TooltipTrigger><TooltipContent side="right">Household Management</TooltipContent></Tooltip> : householdButton}
+            {householdOpen && <div id="household-management-submenu" className={cn("mt-1 space-y-0.5", !collapsed && "border-l border-white/10 pl-1")}>{householdLinks.map(([label, href, icon]) => <NavLink key={href} item={{ label, href, icon }} pathname={pathname} onNavigate={onNavigate} nested collapsed={collapsed} />)}</div>}
           </div>
           {secondaryLinks.map((item) => <NavLink key={item.href} item={item} pathname={pathname} onNavigate={onNavigate} collapsed={collapsed} />)}
         </nav>

@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import { redirectToLogin } from "@/lib/auth-client";
+import { notifyToast } from "@/lib/toast-events";
 
 const FamilyContext = createContext({
   families: [],
@@ -54,6 +55,7 @@ export function FamilyProvider({ children }) {
           setFamilies([]);
           setFamilyId(null);
           setError(requestError.message);
+          notifyToast("error", "Unable to load your family", requestError.message);
         } else if (timedOut) {
           setUser(null);
           setFamilies([]);

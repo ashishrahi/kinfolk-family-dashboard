@@ -20,6 +20,7 @@ Family Dashboard is a JavaScript Next.js App Router application with cookie-base
    - `MONGODB_URI`: connection string for a **development/test** database.
    - `JWT_SECRET`: a randomly generated secret with at least 32 characters.
    - `APP_URL`: the exact origin serving the app (for local development, `http://localhost:3000`).
+   - `WEATHER_LATITUDE`, `WEATHER_LONGITUDE`, and optional `WEATHER_LOCATION`: an explicitly configured weather location. Leave these unset to show the dashboard's location-not-configured state.
 
    Keep `.env.local` private; it is ignored by Git. Never use a production database for tests.
 
@@ -96,6 +97,16 @@ Event-associated records store their associations as `eventIds` arrays. Legacy `
 | `/api/guests/:id`, `/api/expenses/:id`, `/api/vendors/:id` | `GET`, `PATCH`, `DELETE` | Manage one record |
 | `/api/tasks`, `/api/shopping`, `/api/reminders` | `GET`, `POST` | List or create family records |
 | `/api/tasks/:id`, `/api/shopping/:id`, `/api/reminders/:id` | `GET`, `PATCH`, `DELETE` | Manage one record |
+| `/api/household/:resource` | `GET`, `POST` | Family-scoped household projects, staff, assignments, attendance, materials, purchases, expenses, payments, and progress |
+| `/api/household/:resource/:id` | `GET`, `PATCH`, `POST`, `DELETE` | Read/update, restore, or soft-deactivate household records |
+| `/api/household/attendance/bulk` | `POST` | Record attendance for multiple assigned workers in one transaction |
+| `/api/household/dashboard` | `GET` | Server-aggregated household totals with optional project/date filters |
+| `/api/household/projects/:id/summary` | `GET` | Project detail, worker wages, material use, expense, payment, and progress summaries |
+| `/api/weather` | `GET` | Authenticated current weather from Open-Meteo; responses are cached for 15 minutes |
+
+Household Management is available under `/household`. Household data is stored in new collections and scoped to the authenticated family. Attendance corrections and attendance deactivation/restoration require an `OWNER` membership. Material purchase changes update tracked stock in MongoDB transactions; a replica-set deployment is required. Material purchases are the source of truth for material costs, so the aggregate project expense excludes generic `MATERIALS` expense rows to avoid counting the same purchase twice. Material purchases track paid amounts, and staff payment records are separate from project expenses and are capped at accrued attendance wages unless recorded as an advance.
+
+The module adds indexes to the existing index provisioning command. No household production data migration is required, and no database migration or index operation is run by the application. Review the target and provision the new indexes with `npm run db:indexes` as an explicit deployment step.
 
 Workspace listings fetch one server-side page at a time, with 10, 20, or 50 rows per page. Search, filters, event scope, and sort order are applied before counts and pagination. The Event Planning, checklist, and schedule workspaces list records across events through their family-scoped collection routes; event-nested routes remain available for event-specific CRUD. Shopping items support optional estimated and actual prices, both stored in rupees.
 
@@ -110,6 +121,8 @@ Collection list examples:
 Only registered users can be added to a family; invitation delivery is not included. Reminders are stored and queried but do not send notifications.
 
 The browser obtains the active family from `/api/auth/me` and includes its ID on family resource requests. The server independently checks membership and scopes reads and writes to that family. Dashboard amounts and workspace monetary fields are displayed as INR; numeric API amounts are treated as rupees, without exchange-rate conversion.
+
+The family model does not currently store a location. Configure the `WEATHER_*` environment values for the location the family wants to use; the server requests current conditions from Open-Meteo and never exposes provider credentials to the browser. Weather remains explicitly unavailable until coordinates are configured and does not fall back to an assumed city.
 
 ## Security and deployment notes
 

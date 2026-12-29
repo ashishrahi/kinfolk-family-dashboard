@@ -20,5 +20,6 @@ export const TASK_STATUSES = Object.freeze(["TODO", "IN_PROGRESS", "COMPLETED"])
 export const SHOPPING_STATUSES = Object.freeze(["PENDING", "PURCHASED"]);
 export const SHOPPING_TYPES = Object.freeze(["DAILY", "WEEKLY", "MONTHLY", "HOUSEHOLD", "EVENT"]);
 export const REMINDER_STATUSES = Object.freeze(["UPCOMING", "COMPLETED"]);
+export const ATTENDANCE_STATUSES = Object.freeze(["PRESENT", "ABSENT", "HALF_DAY", "LEAVE"]);
 export const AUTH_COOKIE_NAME = "family_session";
 export const AUTH_SESSION_SECONDS = 60 * 60 * 24 * 7;

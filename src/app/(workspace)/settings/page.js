@@ -7,12 +7,16 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { redirectToLogin } from "@/lib/auth-client";
+import { notifyToast } from "@/lib/toast-events";
+import { Save } from "lucide-react";
+import { familyNameSchema, validateForm } from "@/lib/form-validation";
 
 export default function SettingsPage() {
   const { family, user, loading, error: familyError, refresh } = useFamily();
   const [familyName, setFamilyName] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
+  const [familyNameError, setFamilyNameError] = useState("");
   const [saved, setSaved] = useState(false);
   const isOwner = family?.role === "OWNER";
 
@@ -25,21 +29,30 @@ export default function SettingsPage() {
     if (!family || !isOwner || saving) return;
     setSaving(true);
     setSaveError(null);
+    setFamilyNameError("");
     setSaved(false);
+    const validation = await validateForm(familyNameSchema, { familyName });
+    if (Object.keys(validation.errors).length) {
+      setFamilyNameError(validation.errors.familyName || "Enter a valid family name.");
+      setSaving(false);
+      return;
+    }
     try {
       const response = await fetch(`/api/families/${encodeURIComponent(family.id)}`, {
         method: "PATCH",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: familyName.trim() }),
+        body: JSON.stringify({ name: validation.values.familyName }),
       });
       if (response.status === 401) redirectToLogin();
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message || "Unable to update family settings.");
       await refresh();
       setSaved(true);
+      notifyToast("success", "Family settings updated successfully.");
     } catch (requestError) {
       setSaveError(requestError.message || "Unable to update family settings.");
+      notifyToast("error", "Unable to update family settings", requestError.message || "Please try again.");
     } finally {
       setSaving(false);
     }
@@ -67,21 +80,26 @@ export default function SettingsPage() {
           <CardContent>
             {loading ? <p role="status" className="text-sm text-muted-foreground">Loading family settings…</p> : family ? (
               isOwner ? (
-                <form onSubmit={saveFamilyName} className="space-y-4">
+                <form onSubmit={saveFamilyName} noValidate className="space-y-4">
                   <label htmlFor="family-name" className="block space-y-1.5 text-sm font-medium">
                     Family name
                     <Input
                       id="family-name"
                       value={familyName}
-                      onChange={(event) => { setFamilyName(event.target.value); setSaved(false); }}
+                      onChange={(event) => { setFamilyName(event.target.value); setSaved(false); setFamilyNameError(""); }}
                       minLength={2}
                       maxLength={120}
                       required
+                      aria-invalid={Boolean(familyNameError)}
+                      aria-describedby={familyNameError ? "family-name-error" : undefined}
+                      className={familyNameError ? "border-destructive" : undefined}
                     />
+                    {familyNameError && <span id="family-name-error" className="block text-xs font-normal text-destructive">{familyNameError}</span>}
                   </label>
                   {saveError && <p role="alert" className="text-sm text-destructive">{saveError}</p>}
                   {saved && <p role="status" className="text-sm text-emerald-700">Family settings saved.</p>}
-                  <Button type="submit" disabled={saving || familyName.trim().length < 2 || familyName.trim() === family.name}>
+                  <Button type="submit" disabled={saving || familyName.trim() === family.name}>
+                    <Save aria-hidden="true" className="h-4 w-4" />
                     {saving ? "Saving…" : "Save family settings"}
                   </Button>
                 </form>

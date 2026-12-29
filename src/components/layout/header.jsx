@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { useFamily } from "@/components/layout/family-context";
 import { redirectToLogin } from "@/lib/auth-client";
 import { initials } from "@/lib/utils";
+import { notifyToast } from "@/lib/toast-events";
 
 const pageNames = {
   "/dashboard": "Dashboard",
@@ -37,20 +38,19 @@ const searchablePages = Object.entries(pageNames);
 function MobileNavigation({ open, onOpenChange }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent id="mobile-sidebar" className="overflow-hidden border-0 p-0" aria-label="Main navigation">
+      <SheetContent id="mobile-sidebar" hideCloseButton className="overflow-hidden border-0 p-0" aria-label="Main navigation">
         <SheetTitle className="sr-only">Navigation</SheetTitle>
-        <Sidebar onNavigate={() => onOpenChange(false)} />
+        <Sidebar mobile onNavigate={() => onOpenChange(false)} />
       </SheetContent>
     </Sheet>
   );
 }
 
-export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} }) {
+export function Header() {
   const pathname = usePathname();
   const router = useRouter();
   const { family, user } = useFamily();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(false);
   const signingOutRef = useRef(false);
   const [signOutError, setSignOutError] = useState(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -60,14 +60,6 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
   const searchResults = searchablePages.filter(([, label]) => (
     label.toLowerCase().includes(searchQuery.trim().toLowerCase())
   )).slice(0, 5);
-
-  useEffect(() => {
-    const mediaQuery = window.matchMedia("(min-width: 1024px)");
-    setIsDesktop(mediaQuery.matches);
-    const updateViewport = (event) => setIsDesktop(event.matches);
-    mediaQuery.addEventListener("change", updateViewport);
-    return () => mediaQuery.removeEventListener("change", updateViewport);
-  }, []);
 
   useEffect(() => {
     function focusSearch(event) {
@@ -97,14 +89,10 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
       window.location.replace("/login");
     } catch (error) {
       setSignOutError(error.message);
+      notifyToast("error", "Unable to sign out", error.message);
     } finally {
       signingOutRef.current = false;
     }
-  }
-
-  function toggleNavigation() {
-    if (window.matchMedia("(min-width: 1024px)").matches) onToggleSidebar();
-    else setDrawerOpen(true);
   }
 
   function navigateToFirstSearchResult(event) {
@@ -121,11 +109,12 @@ export function Header({ sidebarCollapsed = false, onToggleSidebar = () => {} })
         <Button
           variant="ghost"
           size="icon"
-          className="mr-2"
-          aria-label={isDesktop ? sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar" : drawerOpen ? "Close navigation" : "Open navigation"}
-          aria-controls={isDesktop ? "desktop-sidebar" : "mobile-sidebar"}
-          aria-expanded={isDesktop ? !sidebarCollapsed : drawerOpen}
-          onClick={toggleNavigation}
+          className="mr-2 lg:hidden"
+          aria-label="Open navigation"
+          title="Open navigation"
+          aria-controls="mobile-sidebar"
+          aria-expanded={drawerOpen}
+          onClick={() => setDrawerOpen(true)}
         >
           <Menu className="h-5 w-5" />
         </Button>

@@ -1,5 +1,6 @@
 import "./globals.css";
 import { Plus_Jakarta_Sans } from "next/font/google";
+import { AppProviders } from "@/components/layout/app-providers";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
@@ -15,7 +16,7 @@ export const metadata = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
-      <body className={`${plusJakartaSans.variable} font-sans antialiased`}>{children}</body>
+      <body className={`${plusJakartaSans.variable} font-sans antialiased`}><AppProviders>{children}</AppProviders></body>
     </html>
   );
 }

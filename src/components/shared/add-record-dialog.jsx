@@ -1,42 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
-import { Plus, X } from "lucide-react";
+import { yupResolver } from "@hookform/resolvers/yup";
+import { CalendarDays, Clock3, ListChecks, Mail, MapPin, Phone, Plus, Save, UserRound, WalletCards, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { notifyToast } from "@/lib/toast-events";
+import { buildFormSchema } from "@/lib/form-validation";
 
-const recordSchema = z.object({
-  title: z.string().trim().min(2, "Please enter at least 2 characters."),
-  category: z.string(),
-  date: z.string(),
-  detail: z.string(),
-  phone: z.string(),
-  amount: z.string(),
-  budget: z.string(),
-  actualPrice: z.string(),
-  eventIds: z.array(z.string()),
-  familyMemberId: z.string(),
-  assignedTo: z.string(),
-  quantity: z.string(),
-  time: z.string(),
-  startTime: z.string(),
-  endTime: z.string(),
-  endDate: z.string(),
-  description: z.string(),
-  email: z.string(),
-  gender: z.string(),
-  notes: z.string(),
-  status: z.string(),
-  paidBy: z.string(),
-  address: z.string(),
-  otherValue: z.string().trim().max(120, "Please use 120 characters or fewer."),
-});
+const defaultRecordValues = {
+  title: "", category: "", shoppingType: "Daily", date: "", detail: "", phone: "", amount: "",
+  budget: "", actualPrice: "", eventIds: [], familyMemberId: "", assignedTo: "", quantity: "",
+  time: "", startTime: "", endTime: "", endDate: "", description: "",
+  email: "", gender: "", notes: "", status: "", paidBy: "", address: "",
+  otherValue: "",
+};
 
 export function AddRecordDialog({
   config, onAdd, events = [], members = [], triggerLabel = config.action,
@@ -48,45 +30,23 @@ export function AddRecordDialog({
   const setOpen = onOpenChange || setLocalOpen;
   const [submitError, setSubmitError] = useState(null);
   const hasShoppingTypeField = config.fields.some((field) => field.name === "shoppingType");
-  const schema = recordSchema.superRefine((values, context) => {
-    for (const field of config.fields.filter((item) => item.type === "multi-select" && item.required)) {
-      if (!values[field.name]?.length) {
-        context.addIssue({ code: "custom", path: [field.name], message: `Select at least one ${field.label.toLowerCase()}.` });
-      }
-    }
-    if (hasShoppingTypeField && values.shoppingType === "Event" && !values.eventIds.length) {
-      context.addIssue({ code: "custom", path: ["eventIds"], message: "Select at least one event for event shopping." });
-    }
-    for (const field of config.fields.filter((item) => item.required && item.options?.some((option) => /^others?$/i.test(option)))) {
-      if (/^others?$/i.test(values[field.name] || "") && !values.otherValue) {
-        context.addIssue({ code: "custom", path: ["otherValue"], message: `${field.otherLabel || `Specify ${field.label.toLowerCase()}`} is required.` });
-      }
-    }
-    for (const field of config.fields.filter((item) => item.options?.some((option) => /^others?$/i.test(option)))) {
-      if (values.otherValue.length > (field.otherMaxLength || 120)) {
-        context.addIssue({ code: "custom", path: ["otherValue"], message: `Please use ${field.otherMaxLength || 120} characters or fewer.` });
-      }
-    }
-    for (const field of config.fields.filter((item) => item.type === "email")) {
-      if (values[field.name] && !z.string().email().safeParse(values[field.name]).success) {
-        context.addIssue({ code: "custom", path: [field.name], message: "Please enter a valid email address." });
-      }
-    }
-  });
+  const choices = useMemo(() => ({
+    eventIds: [...new Set([...events.map((item) => item.id), ...(initialValues?.eventIds || [])])],
+    familyMemberId: [...new Set([...members.map((item) => item.id), initialValues?.familyMemberId].filter(Boolean))],
+    assignedTo: [...new Set([...members.map((item) => item.id), initialValues?.assignedTo].filter(Boolean))],
+  }), [events, initialValues, members]);
+  const schema = useMemo(() => buildFormSchema(config.fields, {
+    workspace: config.noun === "shopping item" ? "shopping" : "",
+    choices,
+  }), [choices, config.fields, config.noun]);
   const { register, handleSubmit, reset, control, setValue, formState: { errors, isSubmitting } } = useForm({
-    resolver: zodResolver(schema),
-    defaultValues: {
-      title: "", category: "", shoppingType: "Daily", date: "", detail: "", phone: "", amount: "",
-      budget: "", actualPrice: "", eventIds: [], familyMemberId: "", assignedTo: "", quantity: "",
-      time: "", startTime: "", endTime: "", endDate: "", description: "",
-      email: "", gender: "", notes: "", status: "", paidBy: "", address: "",
-      otherValue: "",
-    },
+    resolver: yupResolver(schema),
+    defaultValues: defaultRecordValues,
   });
   const shoppingType = useWatch({ control, name: "shoppingType" });
   const selectedEventIds = useWatch({ control, name: "eventIds" }) || [];
   useEffect(() => {
-    if (open) reset(initialValues);
+    if (open) reset(initialValues ? { ...defaultRecordValues, ...initialValues } : defaultRecordValues);
   }, [open, initialValues, reset]);
 
   const fields = config.fields.filter((field) => (
@@ -102,6 +62,11 @@ export function AddRecordDialog({
     } catch (error) {
       setSubmitError(error.message || "Unable to save this record.");
     }
+  }
+
+  function reportValidationErrors(validationErrors) {
+    const firstError = Object.values(validationErrors).find((fieldError) => fieldError?.message);
+    notifyToast("error", "Please check the form", firstError?.message || "Correct the highlighted fields and try again.");
   }
 
   const existingEventAssociation = Boolean(initialValues?.eventIds?.length);
@@ -120,7 +85,7 @@ export function AddRecordDialog({
           <DialogTitle>{dialogTitle || triggerLabel}</DialogTitle>
           <DialogDescription>{dialogTitle ? "Update the fields below. Unchanged details will be preserved." : "Add the details below. You can always update them later."}</DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit(submit)} className="space-y-4">
+        <form onSubmit={handleSubmit(submit, reportValidationErrors)} noValidate className="space-y-4">
           {config.fields.filter((field) => field.name === "title").map((field) => (
             <FormField key={field.name} field={field} register={register} control={control} setValue={setValue} error={errors[field.name]?.message} />
           ))}
@@ -130,8 +95,8 @@ export function AddRecordDialog({
           {(hasNoRequiredEvent || hasNoShoppingEvent) && <p role="status" className="text-sm text-muted-foreground">Create an event before adding this record.</p>}
           {submitError && <p role="alert" className="text-sm text-destructive">{submitError}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button type="submit" disabled={isSubmitting || hasNoRequiredEvent || hasNoShoppingEvent}>{isSubmitting ? "Saving…" : (submitLabel || `Save ${config.noun}`)}</Button>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)}><X aria-hidden="true" className="h-4 w-4" />Cancel</Button>
+            <Button type="submit" disabled={isSubmitting || hasNoRequiredEvent || hasNoShoppingEvent}><Save aria-hidden="true" className="h-4 w-4" />{isSubmitting ? "Saving…" : (submitLabel || `Save ${config.noun}`)}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -165,13 +130,22 @@ function FormField({ field, register, control, setValue, error, otherError, even
       : selectedEventIds.filter((selectedId) => selectedId !== eventId);
     setValue("eventIds", next, { shouldDirty: true, shouldTouch: true, shouldValidate: true });
   }
+  const FieldIcon = field.type === "date" ? CalendarDays
+    : field.type === "time" ? Clock3
+      : field.type === "multi-select" ? ListChecks
+        : field.type === "email" ? Mail
+          : ["phone", "detail"].includes(field.name) && /phone|contact/i.test(field.label) ? Phone
+            : ["amount", "budget", "actualPrice"].includes(field.name) ? WalletCards
+              : ["location", "address"].includes(field.name) || /location|venue/i.test(field.label) ? MapPin
+                : ["title", "familyMemberId", "assignedTo"].includes(field.name) ? UserRound
+                  : null;
   return (
     <div className="block min-w-0 space-y-1.5">
       {field.type === "multi-select"
-        ? <p id={`field-label-${field.name}`} className="text-xs font-medium">{field.label}</p>
-        : <label htmlFor={`field-${field.name}`} className="text-xs font-medium">{field.label}</label>}
+        ? <p id={`field-label-${field.name}`} className="flex items-center gap-1.5 text-xs font-medium">{FieldIcon && <FieldIcon aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground" />}{field.label}{field.required && <span className="text-destructive" aria-hidden="true">*</span>}</p>
+        : <label htmlFor={`field-${field.name}`} className="flex items-center gap-1.5 text-xs font-medium">{FieldIcon && <FieldIcon aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground" />}{field.label}{field.required && <span className="text-destructive" aria-hidden="true">*</span>}</label>}
       {field.type === "textarea" ? (
-        <textarea id={`field-${field.name}`} {...register(field.name)} required={field.required} placeholder={field.placeholder} rows={3} className="w-full resize-y rounded-lg border bg-white px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring" />
+        <textarea id={`field-${field.name}`} {...register(field.name)} aria-invalid={Boolean(error)} aria-describedby={error ? `error-${field.name}` : undefined} required={field.required} placeholder={field.placeholder} rows={3} className={`w-full resize-y rounded-lg border bg-white px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring ${error ? "border-destructive" : ""}`} />
       ) : field.type === "multi-select" ? (
         <div role="group" aria-labelledby={`field-label-${field.name}`} aria-describedby={error ? `error-${field.name}` : undefined} className="space-y-2">
           <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border bg-white p-2">
@@ -182,6 +156,7 @@ function FormField({ field, register, control, setValue, error, otherError, even
                   onCheckedChange={(checked) => toggleEvent(option.value, checked === true)}
                   aria-label={option.label}
                   aria-invalid={Boolean(error)}
+                  aria-describedby={error ? `error-${field.name}` : undefined}
                 />
                 <span>{option.label}</span>
               </label>
@@ -195,7 +170,7 @@ function FormField({ field, register, control, setValue, error, otherError, even
               {selectedEvents.map((event) => (
                 <Badge key={event.value} variant="secondary" className="gap-1">
                   {event.label}
-                  <button type="button" aria-label={`Remove ${event.label}`} onClick={() => toggleEvent(event.value, false)}>
+                  <button type="button" aria-label={`Remove ${event.label}`} title={`Remove ${event.label}`} onClick={() => toggleEvent(event.value, false)}>
                     <X className="h-3 w-3" />
                   </button>
                 </Badge>
@@ -204,12 +179,12 @@ function FormField({ field, register, control, setValue, error, otherError, even
           )}
         </div>
       ) : field.type === "select" ? (
-        <select id={`field-${field.name}`} {...selectRegistration} required={field.required} className="h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-ring">
+        <select id={`field-${field.name}`} {...selectRegistration} required={field.required} aria-invalid={Boolean(error)} aria-describedby={error ? `error-${field.name}` : undefined} className={`h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-ring ${error ? "border-destructive" : ""}`}>
           <option value="">Select {field.label.toLowerCase()}</option>
           {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       ) : (
-        <Input id={`field-${field.name}`} {...register(field.name)} required={field.required} type={field.type || "text"} placeholder={field.placeholder} />
+        <Input id={`field-${field.name}`} {...register(field.name)} required={field.required} aria-invalid={Boolean(error)} aria-describedby={error ? `error-${field.name}` : undefined} type={field.type || "text"} placeholder={field.placeholder} className={error ? "border-destructive" : undefined} />
       )}
       {isOtherSelected && (
         <div className="space-y-1.5 pt-1">
@@ -221,8 +196,10 @@ function FormField({ field, register, control, setValue, error, otherError, even
             maxLength={field.otherMaxLength || 120}
             placeholder={field.otherLabel || `Specify ${field.label.toLowerCase()}`}
             aria-invalid={Boolean(otherError)}
+            aria-describedby={otherError ? "error-otherValue" : undefined}
+            className={otherError ? "border-destructive" : undefined}
           />
-          {otherError && <span className="block text-xs text-destructive">{otherError}</span>}
+          {otherError && <span id="error-otherValue" className="block text-xs text-destructive">{otherError}</span>}
         </div>
       )}
       {error && <span id={`error-${field.name}`} className="block text-xs text-destructive">{error}</span>}

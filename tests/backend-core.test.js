@@ -30,7 +30,7 @@ import {
 import { paginationMeta, paginationOptions, parseObjectId } from "@/utils/pagination";
 import {
   createWorkspaceRecord, deleteWorkspaceRecord, editWorkspaceRecord, restoreWorkspaceRecord,
-  apiRequest, fetchEventRelatedRecords, fetchWorkspaceData, fetchWorkspaceRecord, workspaceRecordFormValues,
+  apiRequest, fetchDashboardData, fetchEventRelatedRecords, fetchWorkspaceData, fetchWorkspaceRecord, workspaceRecordFormValues,
 } from "@/lib/family-api";
 import { workspaceConfig } from "@/data/workspaces";
 import { formatCurrency, sumCurrencyAmounts } from "@/lib/utils";
@@ -501,7 +501,17 @@ describe("guest family member associations", () => {
     const filter = findSpy.mock.calls[0][0];
     expect(filter).toMatchObject({ familyId: validId, rsvpStatus: "CONFIRMED" });
     expect(filter.$and).toEqual(expect.arrayContaining([
-      { $or: [{ eventIds: secondValidId }, { $and: [{ eventId: secondValidId }, { eventIds: { $exists: false } }] }] },
+      {
+        $or: [
+          { eventIds: secondValidId },
+          {
+            $and: [
+              { eventId: secondValidId },
+              { $or: [{ eventIds: { $exists: false } }, { eventIds: { $size: 0 } }] },
+            ],
+          },
+        ],
+      },
       { $or: expect.arrayContaining([{ familyMemberId: { $in: [secondValidId] } }]) },
     ]));
 
@@ -749,7 +759,7 @@ describe("family isolation and auth errors", () => {
       {
         $and: [
           { relatedEvent: secondValidId },
-          { eventIds: { $exists: false } },
+          { $or: [{ eventIds: { $exists: false } }, { eventIds: { $size: 0 } }] },
         ],
       },
     ]);
@@ -814,6 +824,32 @@ describe("budget aggregation presentation", () => {
   });
 
   describe("workspace API persistence flow", () => {
+    it("loads every dashboard page so summary counts are not capped at the first 100 records", async () => {
+      const fetchMock = vi.fn(async (path) => {
+        const url = new URL(path, "http://localhost");
+        const page = Number(url.searchParams.get("page") || 1);
+        const isTasks = url.pathname === "/api/tasks";
+        const records = isTasks
+          ? [{ _id: page === 1 ? validId : secondValidId, title: `Task ${page}`, status: "TODO", priority: "MEDIUM" }]
+          : [];
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: records,
+            meta: { page, limit: 100, total: isTasks ? 101 : 0, totalPages: isTasks ? 2 : 0 },
+          }),
+        };
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const dashboard = await fetchDashboardData(validId);
+
+      expect(dashboard.tasks).toHaveLength(2);
+      expect(fetchMock.mock.calls.map(([path]) => new URL(path, "http://localhost").searchParams.get("page") || "1"))
+        .toContain("2");
+    });
+
     it("surfaces an actionable error when a family API request times out", async () => {
       vi.useFakeTimers();
       vi.stubGlobal("fetch", vi.fn((_, { signal }) => new Promise((resolve, reject) => {
@@ -890,7 +926,7 @@ describe("budget aggregation presentation", () => {
       }).eventIds).toEqual([validId]);
       expect(workspaceRecordFormValues("guests", {
         raw: { eventIds: [], eventId: validId },
-      }).eventIds).toEqual([]);
+      }).eventIds).toEqual([validId]);
       expect(workspaceRecordFormValues("guests", {
         raw: { familyMemberId: { _id: secondValidId, name: "Mira" } },
       }).familyMemberId).toBe(secondValidId);

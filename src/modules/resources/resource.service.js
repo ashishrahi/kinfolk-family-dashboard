@@ -83,9 +83,11 @@ export async function update(name, userId, familyIdValue, idValue, values, paren
     await resourceRepository.findDocument(definition, familyId, id, parentEventId),
     name,
   );
-  const existingEventIds = Array.isArray(existing.eventIds)
-    ? existing.eventIds
-    : [existing.relatedEvent].filter(Boolean);
+  const existingEventIds = [...new Set([
+    ...(Array.isArray(existing.eventIds) ? existing.eventIds : []),
+    existing.eventId,
+    existing.relatedEvent,
+  ].filter(Boolean).map(String))];
   const eventIds = values.eventIds ?? existingEventIds;
   let updateValues = values;
   const existingFamilyMemberId = existing[definition.familyMemberField]?._id

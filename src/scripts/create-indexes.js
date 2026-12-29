@@ -15,6 +15,15 @@ import EventFunction from "@/models/EventFunction";
 import EventChecklistItem from "@/models/EventChecklistItem";
 import EventScheduleItem from "@/models/EventScheduleItem";
 import AuthSession from "@/models/AuthSession";
+import HouseholdProject from "@/models/HouseholdProject";
+import HouseholdStaff from "@/models/HouseholdStaff";
+import ProjectWorker from "@/models/ProjectWorker";
+import ProjectAttendance from "@/models/ProjectAttendance";
+import HouseholdMaterial from "@/models/HouseholdMaterial";
+import ProjectMaterial from "@/models/ProjectMaterial";
+import HouseholdExpense from "@/models/HouseholdExpense";
+import StaffPayment from "@/models/StaffPayment";
+import ProjectActivity from "@/models/ProjectActivity";
 import { connectToDatabase } from "@/lib/mongodb";
 
 loadEnvConfig(process.cwd());
@@ -22,6 +31,8 @@ loadEnvConfig(process.cwd());
 const models = [
   User, Family, FamilyMembership, FamilyMember, Event, Guest, Expense, Vendor,
   Task, ShoppingItem, Reminder, EventFunction, EventChecklistItem, EventScheduleItem, AuthSession,
+  HouseholdProject, HouseholdStaff, ProjectWorker, ProjectAttendance, HouseholdMaterial,
+  ProjectMaterial, HouseholdExpense, StaffPayment, ProjectActivity,
 ];
 
 try {

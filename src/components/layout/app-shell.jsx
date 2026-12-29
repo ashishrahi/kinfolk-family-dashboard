@@ -27,13 +27,13 @@ export function AppShell({ children }) {
           id="desktop-sidebar"
           className={`fixed inset-y-0 left-0 z-40 hidden overflow-hidden transition-[width] duration-200 motion-reduce:transition-none lg:block ${collapsed ? "w-[76px]" : "w-[252px]"}`}
         >
-          <Sidebar collapsed={collapsed} />
+          <Sidebar
+            collapsed={collapsed}
+            onToggleCollapse={() => setCollapsed((value) => !value)}
+          />
         </aside>
         <div className={`min-h-screen transition-[padding] duration-200 motion-reduce:transition-none ${collapsed ? "lg:pl-[76px]" : "lg:pl-[252px]"}`}>
-          <Header
-            sidebarCollapsed={collapsed}
-            onToggleSidebar={() => setCollapsed((value) => !value)}
-          />
+          <Header />
           <main className="mx-auto w-full max-w-[1540px] px-4 pb-10 pt-7 sm:px-6 lg:px-8 lg:pt-8">
             {children}
           </main>

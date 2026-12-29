@@ -7,26 +7,34 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function eventAssociationFilter(definition, eventId) {
+  return {
+    $or: [
+      { [definition.eventField]: eventId },
+      ...(definition.legacyEventField ? [{
+        $and: [
+          { [definition.legacyEventField]: eventId },
+          {
+            $or: [
+              { [definition.eventField]: { $exists: false } },
+              { [definition.eventField]: { $size: 0 } },
+            ],
+          },
+        ],
+      }] : []),
+    ],
+  };
+}
+
 function buildFilter(definition, familyId, query, parentEventId, searchAssociationIds = []) {
   const filter = { familyId, isActive: query.inactive ? false : { $ne: false } };
   const andFilters = [];
-  const addEventFilter = (eventId) => {
-    andFilters.push({
-      $or: [
-        { [definition.eventField]: eventId },
-        ...(definition.legacyEventField ? [{
-          $and: [
-            { [definition.legacyEventField]: eventId },
-            { [definition.eventField]: { $exists: false } },
-          ],
-        }] : []),
-      ],
-    });
-  };
+  const addEventFilter = (eventId) => andFilters.push(eventAssociationFilter(definition, eventId));
   if (definition.parentEventField && parentEventId) addEventFilter(parentEventId);
   if (definition.eventField && (query.eventId || query.relatedEvent)) addEventFilter(query.eventId || query.relatedEvent);
   if (definition.filters) {
     for (const key of Object.keys(definition.filters)) {
+      if (key === "eventId" && definition.eventField) continue;
       if (query[key] !== undefined) {
         filter[key] = key === definition.familyMemberField && query[key] === "unassigned"
           ? null
@@ -96,22 +104,30 @@ export async function listDocuments(definition, familyId, query, parentEventId) 
     dataQuery.sort(sort).skip(skip).limit(limit).lean(),
     countQuery,
   ]);
-  return { data, total };
+  if (!definition.statusCounts) return { data, total };
+
+  const { field, values } = definition.statusCounts;
+  const counts = await Promise.all(values.map(async (status) => {
+    if (query[field] && query[field] !== status) return [status, 0];
+    const statusQuery = definition.model.countDocuments({ ...filter, [field]: status });
+    statusQuery.setOptions?.({ strictQuery: false });
+    return [status, await statusQuery];
+  }));
+  return {
+    data,
+    total,
+    summary: { total, byStatus: Object.fromEntries(counts) },
+  };
 }
 
 export async function findDocument(definition, familyId, id, parentEventId) {
   const filter = { _id: id, familyId };
   filter.isActive = { $ne: false };
   if (definition.parentEventField && parentEventId) {
-    filter.$or = [
-      { [definition.parentEventField]: parentEventId },
-      {
-        $and: [
-          { [definition.legacyEventField]: parentEventId },
-          { [definition.parentEventField]: { $exists: false } },
-        ],
-      },
-    ];
+    filter.$or = eventAssociationFilter({
+      eventField: definition.parentEventField,
+      legacyEventField: definition.legacyEventField,
+    }, parentEventId).$or;
   }
   let query = definition.model.findOne(filter);
   if (definition.familyMemberField) {
@@ -135,15 +151,10 @@ export async function insertDocument(definition, values) {
 export function updateDocument(definition, familyId, id, values, parentEventId) {
   const filter = { _id: id, familyId, isActive: { $ne: false } };
   if (definition.parentEventField && parentEventId) {
-    filter.$or = [
-      { [definition.parentEventField]: parentEventId },
-      {
-        $and: [
-          { [definition.legacyEventField]: parentEventId },
-          { [definition.parentEventField]: { $exists: false } },
-        ],
-      },
-    ];
+    filter.$or = eventAssociationFilter({
+      eventField: definition.parentEventField,
+      legacyEventField: definition.legacyEventField,
+    }, parentEventId).$or;
   }
   let query = definition.model.findOneAndUpdate(filter, { $set: values }, {
     new: true,
@@ -162,15 +173,10 @@ export function updateDocument(definition, familyId, id, values, parentEventId) 
 export function deactivateDocument(definition, familyId, id, userId, parentEventId) {
   const filter = { _id: id, familyId };
   if (definition.parentEventField && parentEventId) {
-    filter.$or = [
-      { [definition.parentEventField]: parentEventId },
-      {
-        $and: [
-          { [definition.legacyEventField]: parentEventId },
-          { [definition.parentEventField]: { $exists: false } },
-        ],
-      },
-    ];
+    filter.$or = eventAssociationFilter({
+      eventField: definition.parentEventField,
+      legacyEventField: definition.legacyEventField,
+    }, parentEventId).$or;
   }
   return definition.model.findOneAndUpdate(
     { ...filter, isActive: { $ne: false } },
@@ -185,15 +191,10 @@ export function deactivateDocument(definition, familyId, id, userId, parentEvent
 export function restoreDocument(definition, familyId, id, parentEventId) {
   const filter = { _id: id, familyId };
   if (definition.parentEventField && parentEventId) {
-    filter.$or = [
-      { [definition.parentEventField]: parentEventId },
-      {
-        $and: [
-          { [definition.legacyEventField]: parentEventId },
-          { [definition.parentEventField]: { $exists: false } },
-        ],
-      },
-    ];
+    filter.$or = eventAssociationFilter({
+      eventField: definition.parentEventField,
+      legacyEventField: definition.legacyEventField,
+    }, parentEventId).$or;
   }
   return definition.model.findOneAndUpdate(filter, {
     $set: { isActive: true, deactivatedAt: null, deactivatedBy: null },

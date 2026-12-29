@@ -66,7 +66,10 @@ export async function list(name, request, parentEventId) {
   const query = parseQuery(request, name, parentEventId);
   const result = await resourceService.list(name, user.id, query, parentEventId);
   return successResponse(result.data, `${name} fetched successfully`, {
-    meta: paginationMeta({ page: query.page, limit: query.limit, total: result.total }),
+    meta: {
+      ...paginationMeta({ page: query.page, limit: query.limit, total: result.total }),
+      ...(result.summary ? { summary: result.summary } : {}),
+    },
   });
 }
 

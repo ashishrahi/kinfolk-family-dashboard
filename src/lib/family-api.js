@@ -1,4 +1,5 @@
 import { redirectToLogin } from "@/lib/auth-client";
+import { notifyToast } from "@/lib/toast-events";
 import { EVENT_TYPES, VENDOR_CATEGORIES } from "@/config/constants";
 import { workspaceConfig } from "@/data/workspaces";
 
@@ -25,10 +26,11 @@ function idOf(record) {
 }
 
 function eventIdsOf(record) {
-  const eventIds = Array.isArray(record.eventIds)
-    ? record.eventIds
-    : [record.eventId || record.relatedEvent].filter(Boolean);
-  return eventIds.map(idOf);
+  return [...new Set([
+    ...(Array.isArray(record.eventIds) ? record.eventIds : []),
+    record.eventId,
+    record.relatedEvent,
+  ].filter(Boolean).map(idOf))];
 }
 
 function eventIdsForValues(values) {
@@ -191,6 +193,7 @@ export async function apiRequest(path, { method = "GET", body, signal, includeMe
     timedOut = true;
     controller.abort();
   }, 15000);
+  let unauthorized = false;
   const abortRequest = () => controller.abort();
   if (signal?.aborted) controller.abort();
   else signal?.addEventListener("abort", abortRequest, { once: true });
@@ -203,7 +206,10 @@ export async function apiRequest(path, { method = "GET", body, signal, includeMe
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (response.status === 401) redirectToLogin();
+    if (response.status === 401) {
+      unauthorized = true;
+      redirectToLogin();
+    }
     const result = await response.json().catch(() => null);
     if (!response.ok || !result?.success) {
       const details = result?.errors?.map((item) => item.path ? `${item.path}: ${item.message}` : item.message).join("; ");
@@ -211,8 +217,11 @@ export async function apiRequest(path, { method = "GET", body, signal, includeMe
     }
     return includeMeta ? { data: result.data, meta: result.meta } : result.data;
   } catch (error) {
-    if (timedOut) throw new Error("The request timed out. Please try again.");
-    throw error;
+    const requestError = timedOut ? new Error("The request timed out. Please try again.") : error;
+    if (requestError.name !== "AbortError") {
+      notifyToast("error", unauthorized ? "Session expired" : "Request failed", unauthorized ? "Please sign in again." : requestError.message);
+    }
+    throw requestError;
   } finally {
     clearTimeout(timeoutId);
     signal?.removeEventListener("abort", abortRequest);
@@ -301,13 +310,23 @@ export async function fetchEventRelatedRecords(familyId, eventId, signal) {
 }
 
 export async function fetchDashboardData(familyId, signal) {
+  async function fetchAll(path) {
+    const firstPage = await apiRequest(queryUrl(path, familyId, { page: 1 }), { signal, includeMeta: true });
+    if (firstPage.meta.totalPages <= 1) return firstPage.data;
+    const remainingPages = await Promise.all(Array.from(
+      { length: firstPage.meta.totalPages - 1 },
+      (_, index) => apiRequest(queryUrl(path, familyId, { page: index + 2 }), { signal }),
+    ));
+    return [...firstPage.data, ...remainingPages.flat()];
+  }
+
   const [eventRecords, memberRecords, taskRecords, reminderRecords, shoppingRecords, expenseRecords] = await Promise.all([
-    apiRequest(queryUrl("/api/events", familyId), { signal }),
-    apiRequest(queryUrl("/api/family-members", familyId), { signal }),
-    apiRequest(queryUrl("/api/tasks", familyId), { signal }),
-    apiRequest(queryUrl("/api/reminders", familyId), { signal }),
-    apiRequest(queryUrl("/api/shopping", familyId), { signal }),
-    apiRequest(queryUrl("/api/expenses", familyId), { signal }),
+    fetchAll("/api/events"),
+    fetchAll("/api/family-members"),
+    fetchAll("/api/tasks"),
+    fetchAll("/api/reminders"),
+    fetchAll("/api/shopping"),
+    fetchAll("/api/expenses"),
   ]);
   return {
     events: eventRecords.map((record) => normalizeRecord("events", record, { events: eventRecords, members: memberRecords })),
